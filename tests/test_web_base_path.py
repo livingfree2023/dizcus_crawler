@@ -97,14 +97,14 @@ class WebBasePathTests(unittest.TestCase):
     def test_prefixed_archive_preserves_original_bytes_head_and_download(self):
         self.seed()
         with running_reader(self.config) as port:
-            for path in (self.prefix+'/post/1', self.prefix+'/post/1?download=1'):
+            for path in (self.prefix+'/post/1?raw=1', self.prefix+'/post/1?download=1'):
                 status, headers, body = self.request(port, path)
                 self.assertEqual(status, 200)
                 self.assertEqual(body, self.payload)
                 self.assertEqual(int(headers['Content-Length']), len(self.payload))
                 if path.endswith('download=1'):
                     self.assertTrue(headers['Content-Disposition'].startswith('attachment'))
-            status, headers, body = self.request(port, self.prefix+'/post/1', method='HEAD')
+            status, headers, body = self.request(port, self.prefix+'/post/1?raw=1', method='HEAD')
             self.assertEqual(status, 200)
             self.assertEqual(body, b'')
             self.assertEqual(int(headers['Content-Length']), len(self.payload))

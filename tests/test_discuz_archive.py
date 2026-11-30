@@ -535,7 +535,7 @@ class CrawlHTTPTests(unittest.TestCase):
                     links = re.findall(r'href=["\']([^"\']+)["\']', page)
                     archive_links = [x for x in links if re.match(r"/(?:archive|post|read)/", x)]
                     self.assertTrue(archive_links, f"No local archive links in {links}")
-                    with urlopen(url + archive_links[0], timeout=2) as response:
+                    with urlopen(url + archive_links[0]+"?raw=1", timeout=2) as response:
                         saved = response.read()
                     self.assertEqual(saved, (self.root / "output" / row["filename"]).read_bytes())
                     for unsafe in ("/../config.toml", "/data/archive.sqlite3", "/output/../../config.toml"):
@@ -546,7 +546,7 @@ class CrawlHTTPTests(unittest.TestCase):
                     self.assertEqual(state.counts, source_counts)
                     (self.root / "output" / row["filename"]).unlink()
                     with self.assertRaises(HTTPError) as moved:
-                        urlopen(url + archive_links[0], timeout=2)
+                        urlopen(url + archive_links[0]+"?raw=1", timeout=2)
                     self.assertEqual(moved.exception.code, 404)
                     moved.exception.close()
                     with urlopen(url, timeout=2) as response:

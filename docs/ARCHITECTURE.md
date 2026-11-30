@@ -71,3 +71,11 @@ Manifest、SVG 图标、注册脚本及 Service Worker 都嵌在 Python 中按�
 固定POST `/api/crawl`（含配置前缀）沿用Basic鉴权，再校验进程随机CSRF令牌、Origin及Fetch-Site，限制表单为1KiB。不接受目标URL或命令。请求线程先非阻塞获得crawl_lock，再将锁交给后台线程执行同一crawl；定时/CLI冲突409，启动成功303回列表。服务账号已有写权限，无sudo、systemctl或新unit。Web退出会终止后台线程，OS释放锁；进度与pending恢复沿用既有协议。
 
 GET `/api/crawl/state` 只读本地进度与flock状态；即使Web PID仍活着，也不把陈旧running快照判为任务运行。页面每3秒轮询，结束时刷新列表。阅读页Referrer-Policy为same-origin以保留同源POST的Origin，向外站仍不发Referer；归档正文继续no-referrer与sandbox。
+
+## 补图和失败面板
+
+POST /api/post/{archive_id}/retry-images补齐失败图片；POST /api/failures/post/{failure_id}/retry重试未存档帖子；POST /api/failures/retry-all处理持久化队列快照。均使用现有Basic/进程CSRF/Origin/Fetch-Site验证及1KiB请求体上限，不接受目标URL或命令；与定时抓取共用flock。GET /api/failures、/api/disk及/api/debug/state只读本地数据。
+
+/post/id提供原帖链接、失败计数、操作表单及sandbox iframe；?raw=1流式显示正文，?download=1下载原始完整HTML。旧PM误提取仅对阅读时的首部meta文本过滤，下载及磁盘原件字节不变。新提取跳过PM作者链接。补图有效摘要/崩溃协议见DATABASE。
+
+DiskStats仅后台遍历output和数据库父目录，每分钟更新内存快照；用inode去重硬链接及重叠根目录，忽略symlink，以st_blocks统计实际分配字节，错误标记不完整。页面和诊断不阻塞目录扫描、不访问外部服务。失败弹窗展示未解决帖级问题，独立于单次运行failed统计。

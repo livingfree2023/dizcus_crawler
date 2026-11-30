@@ -38,7 +38,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit, quo
 from urllib.request import Request, build_opener, HTTPCookieProcessor, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 
-VERSION = '1.5.0'
+VERSION = '1.7.0'
 LOG = logging.getLogger('discuz-archive')
 TRACE = secrets.token_hex(6)
 VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
@@ -657,6 +657,7 @@ class Cleaner:
         self.client, self.config, self.page = client, client.config, page
         self.images = {}
         self.failed_sources = set()
+        self.failures = {}
         self.total_bytes = 0
         self.attempts = 0
         self.window = None
@@ -718,17 +719,19 @@ class Cleaner:
             if not source.startswith('data:'):
                 attempt_key = http_url(urljoin(self.page, source))
             if self.config.min_images and attempt_key in self.failed_sources:
-                return ''
+                return self.failures[attempt_key]['marker']
             return self._image(node)
         except (ArchiveError, ValueError) as error:
             self.failed_sources.add(attempt_key)
             if not self.config.min_images:
                 raise
             identity = link_identity(self.page)
-            LOG.warning('image_unavailable tid=%s status=%s reason_type=%s available=%d',
+            marker = '<!--discuz-missing:'+hashlib.sha256(attempt_key.encode()).hexdigest()+'-->'
+            self.failures[attempt_key] = dict(url=attempt_key, marker=marker, reason=str(error)[:300])
+            LOG.warning('image_unavailable tid=%s status=%s reason_type=%s available=%d reason=%s',
                         identity[1] if identity else 'unknown', getattr(error, 'status', None),
-                        type(error).__name__, len(self.images))
-            return ''
+                        type(error).__name__, len(self.images), str(error)[:300])
+            return marker
         finally:
             LOG.info('image_progress tid=%s processed=%d available=%d failed=%d bytes=%d',
                      tid, self.attempts, len(self.images), len(self.failed_sources), self.total_bytes)
@@ -825,6 +828,7 @@ nav{display:flex;gap:24px;margin-top:24px;font-size:14px}footer{margin-top:36px;
 @media(max-width:650px){html{background:#fff}main{margin:0;padding:28px 22px;border:0}h1{font-size:25px}.posts a{display:block}.posts time{display:block;margin-top:4px}}
 @media print{html{background:#fff}main{border:0;margin:0;padding:0;max-width:none}footer{display:none}}
 '''
+STYLE += 'dialog{border:0;border-radius:12px;max-width:90vw;width:850px;max-height:80vh;overflow:auto;padding:24px;color:#26362c}dialog::backdrop{background:#0006}dialog form{margin:8px 0}dialog .archive-list td{white-space:normal}'
 CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
 STYLE += '''
 .toolbar{display:flex;gap:14px;align-items:end;flex-wrap:wrap;margin:26px 0 22px}.toolbar label{display:flex;flex-direction:column;gap:4px;color:#657469;font-size:12px}.toolbar select,.toolbar button{font:inherit;font-size:14px;padding:8px 12px;border:1px solid #dbe2da;border-radius:4px;background:#fff;color:#29342e}.toolbar button{background:#39634d;color:#fff;border-color:#39634d;cursor:pointer}
@@ -876,7 +880,7 @@ def shell(title: str, content: str, *, web=False, base_path='', published_at=Non
               f'<meta name="theme-color" content="#39634d"><script src="{base_path}/app.js" defer></script>') if web else ''
     if published_at:
         extras += '<meta name="discuz-published-at" content="' + html.escape(published_at, quote=True) + '">'
-    policy = (CSP.replace("form-action 'none'", "form-action 'self'") if web else CSP) + ("; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; img-src-elem 'self' data:" if web else '')
+    policy = (CSP.replace("form-action 'none'", "form-action 'self'") if web else CSP) + ("; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; frame-src 'self'; img-src-elem 'self' data:" if web else '')
     return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<meta http-equiv="Content-Security-Policy" content="' + html.escape(policy, quote=True) + '">'
@@ -922,7 +926,8 @@ def extract_post(root: Node, client: Client, page: str):
             if m and int(m[1]) != 1:
                 raise ArchiveError('Server returned a reply instead of the first floor')
     author_node = next((n for n in container.walk() if n.tag == 'a' and
-                        ('uid=' in n.attrs.get('href', '') or 'xw1' in n.classes())), None)
+                        ('uid=' in n.attrs.get('href', '') or 'xw1' in n.classes()) and
+                        '发短消息' not in n.text() and not re.search(r'(?:action=send|mod=spacecp.*ac=pm)',n.attrs.get('href',''))), None)
     author = author_node.text().strip() if author_node else ''
     publication_node = next((n for n in container.walk() if n.attrs.get('id', '').startswith('authorposton')), None)
     published = publication_node.text().strip() if publication_node else ''
@@ -962,6 +967,8 @@ def extract_post(root: Node, client: Client, page: str):
              '此文件保存首次接受归档时可获取的内容。作者：***。</p></details></footer>')
     result = shell(title, '<article><h1>' + html.escape(title) + '</h1><div class="meta">' +
                    metadata + '</div>' + content + '</article>' + about, published_at=absolute)
+    result = with_image_manifest(result, dict(referer=page, total=len(cleaner.images)+len(cleaner.failures),
+                                              failures=list(cleaner.failures.values())))
     if len(result) > client.config.max_post_bytes:
         raise ArchiveError('Final HTML exceeds configured size limit')
     return title, result
@@ -1043,8 +1050,57 @@ CREATE TRIGGER IF NOT EXISTS pending_excludes_terminal BEFORE INSERT ON pending
  WHEN EXISTS(SELECT 1 FROM archives WHERE forum_key=NEW.forum_key AND tid=NEW.tid)
  OR EXISTS(SELECT 1 FROM rejected WHERE forum_key=NEW.forum_key AND tid=NEW.tid)
  BEGIN SELECT RAISE(ABORT,'post has terminal history'); END;
-PRAGMA user_version=3;
+CREATE TABLE IF NOT EXISTS image_manifests(archive_id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS image_versions(
+ id INTEGER PRIMARY KEY, archive_id INTEGER NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL,
+ repaired_at TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS image_version_immutable_update BEFORE UPDATE ON image_versions
+ BEGIN SELECT RAISE(ABORT,'image versions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS image_version_immutable_delete BEFORE DELETE ON image_versions
+ BEGIN SELECT RAISE(ABORT,'image versions are immutable'); END;
+CREATE TABLE IF NOT EXISTS image_jobs(
+ archive_id INTEGER PRIMARY KEY, tmp_name TEXT NOT NULL, old_sha256 TEXT NOT NULL,
+ sha256 TEXT NOT NULL, size INTEGER NOT NULL, manifest TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS crawl_failures(
+ id INTEGER PRIMARY KEY, forum_key TEXT NOT NULL, tid TEXT NOT NULL, title TEXT NOT NULL,
+ url TEXT NOT NULL, reason TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(forum_key,tid));
+PRAGMA user_version=5;
 '''
+
+
+MANIFEST_RE = re.compile(rb'<meta name="discuz-image-manifest" content="([A-Za-z0-9+/=]+)">')
+
+
+def with_image_manifest(data, manifest):
+    encoded = base64.b64encode(json.dumps(manifest, ensure_ascii=False).encode())
+    tag = b'<meta name="discuz-image-manifest" content="'+encoded+b'">'
+    if len(tag) > 2*1024*1024:
+        raise ArchiveError('Image manifest is too large')
+    if MANIFEST_RE.search(data):
+        return MANIFEST_RE.sub(lambda match: tag, data, count=1)
+    return data.replace(b'</head>', tag+b'</head>', 1)
+
+
+def image_manifest(data):
+    match = MANIFEST_RE.search(data)
+    return json.loads(base64.b64decode(match[1])) if match else None
+
+
+def effective_archive(db, row):
+    result = dict(row)
+    if db.execute('PRAGMA user_version').fetchone()[0] >= 4:
+        latest = db.execute('SELECT sha256,size FROM image_versions WHERE archive_id=? ORDER BY id DESC LIMIT 1',
+                            (row['id'],)).fetchone()
+        if latest:
+            result.update(sha256=latest['sha256'], size=latest['size'])
+    return result
+
+
+def stored_manifest(db, archive_id):
+    if db.execute('PRAGMA user_version').fetchone()[0] < 4:
+        return None
+    row = db.execute('SELECT data FROM image_manifests WHERE archive_id=?', (archive_id,)).fetchone()
+    return json.loads(row[0]) if row else None
 
 
 class Store:
@@ -1071,8 +1127,8 @@ class Store:
         if existed:
             tables = {x[0] for x in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             version = self.db.execute('PRAGMA user_version').fetchone()[0]
-            required = {'archives', 'pending', 'meta'} | ({'rejected'} if version >= 2 else set()) | ({'archive_dates'} if version >= 3 else set())
-            if not required <= tables or version not in {1, 2, 3}:
+            required = {'archives', 'pending', 'meta'} | ({'rejected'} if version >= 2 else set()) | ({'archive_dates'} if version >= 3 else set()) | ({'image_manifests','image_versions','image_jobs'} if version >= 4 else set()) | ({'crawl_failures'} if version >= 5 else set())
+            if not required <= tables or version not in {1, 2, 3, 4, 5}:
                 raise ArchiveError('Unknown or incomplete history schema; do not initialize over existing archives')
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('PRAGMA synchronous=FULL')
@@ -1100,6 +1156,18 @@ class Store:
     def close(self):
         self.db.close()
 
+    def record_failure(self, tid, title, url, reason):
+        if self.terminal(tid):
+            return
+        with self.db:
+            self.db.execute('INSERT INTO crawl_failures(forum_key,tid,title,url,reason,updated_at) VALUES(?,?,?,?,?,?) '
+                'ON CONFLICT(forum_key,tid) DO UPDATE SET title=excluded.title,url=excluded.url,'
+                'reason=excluded.reason,updated_at=excluded.updated_at',
+                (self.config.forum_key,tid,title,http_url(url),str(reason)[:300],datetime.now(timezone.utc).isoformat()))
+
+    def clear_failure(self, tid):
+        self.db.execute('DELETE FROM crawl_failures WHERE forum_key=? AND tid=?',(self.config.forum_key,tid))
+
     def known(self, tid):
         return self.db.execute('SELECT * FROM archives WHERE forum_key=? AND tid=?',
                                (self.config.forum_key, tid)).fetchone()
@@ -1115,6 +1183,7 @@ class Store:
         if self.terminal(tid):
             return False
         with self.db:
+            self.clear_failure(tid)
             cursor = self.db.execute('INSERT INTO rejected VALUES(?,?,?,?,?,?)',
                                     (self.config.forum_key, tid, error.available, error.required,
                                      error.reason, datetime.now(timezone.utc).isoformat(timespec='seconds')))
@@ -1136,7 +1205,9 @@ class Store:
         with source.open('rb') as file:
             digest = hashlib.file_digest(file, 'sha256').hexdigest()
             file.seek(0)
-            publication = publication_from_html(file.read(65536))
+            header = file.read(2*1024*1024+65536)
+            publication = publication_from_html(header)
+            manifest = image_manifest(header)
         if digest != row['sha256'] or source.stat().st_size != row['size']:
             raise ArchiveError('Prepared archive checksum mismatch; refusing to overwrite or refetch')
         if not target.exists():
@@ -1146,14 +1217,21 @@ class Store:
             self.db.execute('INSERT INTO archives(forum_key,tid,title,filename,sha256,size,archived_at) '
                             'VALUES(?,?,?,?,?,?,?)', tuple(row[k] for k in
                              ('forum_key','tid','title','filename','sha256','size','archived_at')))
+            if manifest is not None:
+                archive_id = self.db.execute('SELECT id FROM archives WHERE forum_key=? AND tid=?',
+                                             (row['forum_key'], row['tid'])).fetchone()[0]
+                self.db.execute('INSERT INTO image_manifests VALUES(?,?)', (archive_id,json.dumps(manifest)))
             if publication:
                 self.db.execute('INSERT INTO archive_dates VALUES(?,?,?)',
                                 (row['forum_key'], row['tid'], publication))
             self.db.execute('DELETE FROM pending WHERE forum_key=? AND tid=?', (row['forum_key'], row['tid']))
+            self.clear_failure(row['tid'])
         temporary.unlink(missing_ok=True)
         fsync_dir(self.config.output_dir)
 
     def recover(self):
+        for job in self.db.execute('SELECT * FROM image_jobs').fetchall():
+            self.finish_images(job)
         for row in self.db.execute('SELECT * FROM pending').fetchall():
             self.finish(row)
             LOG.info('recovered tid=%s', row['tid'])
@@ -1186,6 +1264,120 @@ class Store:
             raise
         # If commit fails, pending plus complete file remain for local-only recovery.
         self.finish(row)
+
+    def finish_images(self, job):
+        row = self.db.execute('SELECT * FROM archives WHERE id=?', (job['archive_id'],)).fetchone()
+        if not row:
+            raise ArchiveError('Repair archive history is missing')
+        target, temporary = self.path(row['filename']), self.path(job['tmp_name'])
+        if not target.is_file():
+            # Missing HTML is normal: never recreate it or block future crawls.
+            with self.db:
+                if not temporary.exists():
+                    self.db.execute('INSERT INTO image_versions(archive_id,sha256,size,repaired_at) VALUES(?,?,?,?)',
+                                    (row['id'],job['sha256'],job['size'],datetime.now(timezone.utc).isoformat()))
+                    self.db.execute('INSERT OR REPLACE INTO image_manifests VALUES(?,?)', (row['id'],job['manifest']))
+                self.db.execute('DELETE FROM image_jobs WHERE archive_id=?', (row['id'],))
+            temporary.unlink(missing_ok=True)
+            fsync_dir(self.config.output_dir)
+            LOG.info('image_repair_archive_moved archive_id=%s',row['id'])
+            return
+        def digest(path):
+            with path.open('rb') as file:
+                return hashlib.file_digest(file,'sha256').hexdigest()
+        current = digest(target)
+        if current != job['sha256']:
+            if current != job['old_sha256'] or not temporary.is_file() or digest(temporary) != job['sha256']:
+                raise ArchiveError('Image repair checksum mismatch; restore local backup')
+            os.replace(temporary, target)
+            fsync_dir(self.config.output_dir)
+        if target.stat().st_size != job['size']:
+            raise ArchiveError('Image repair size mismatch')
+        with self.db:
+            self.db.execute('INSERT INTO image_versions(archive_id,sha256,size,repaired_at) VALUES(?,?,?,?)',
+                            (row['id'],job['sha256'],job['size'],datetime.now(timezone.utc).isoformat()))
+            self.db.execute('INSERT OR REPLACE INTO image_manifests VALUES(?,?)', (row['id'],job['manifest']))
+            self.db.execute('DELETE FROM image_jobs WHERE archive_id=?', (row['id'],))
+        temporary.unlink(missing_ok=True)
+        fsync_dir(self.config.output_dir)
+
+    def publish_images(self, row, data, manifest):
+        old = effective_archive(self.db, row)
+        target = self.path(row['filename'])
+        # Recheck after network downloads: moved/changed files must never be recreated.
+        with target.open('rb') as file:
+            if hashlib.file_digest(file,'sha256').hexdigest() != old['sha256']:
+                raise ArchiveError('Archive changed during image repair')
+        descriptor, name = tempfile.mkstemp(prefix='.image-repair-',suffix='.tmp',dir=self.config.output_dir)
+        try:
+            with os.fdopen(descriptor,'wb') as file:
+                file.write(data); file.flush(); os.fsync(file.fileno())
+            fsync_dir(self.config.output_dir)
+            job = dict(archive_id=row['id'],tmp_name=Path(name).name,old_sha256=old['sha256'],
+                       sha256=hashlib.sha256(data).hexdigest(),size=len(data),manifest=json.dumps(manifest))
+            with self.db:
+                self.db.execute('INSERT INTO image_jobs VALUES(:archive_id,:tmp_name,:old_sha256,:sha256,:size,:manifest)',job)
+        except BaseException:
+            Path(name).unlink(missing_ok=True)
+            raise
+        self.finish_images(job)
+
+
+def repair_images(config, archive_id):
+    progress = Progress(config)
+    stats = dict(archived=0,rejected=0,failed=0,repaired=0)
+    progress.update(phase='image_repair', stats=stats)
+    store = Store(config)
+    try:
+        store.recover()
+        row = store.db.execute('SELECT * FROM archives WHERE id=? AND forum_key=?',
+                               (archive_id,config.forum_key)).fetchone()
+        if not row:
+            raise ArchiveError('Archive not found')
+        manifest = stored_manifest(store.db,archive_id)
+        if not manifest or not manifest['failures']:
+            raise ArchiveError('No recorded failed images to retry')
+        target = store.path(row['filename'])
+        old = effective_archive(store.db,row)
+        if not target.is_file() or target.stat().st_size > config.max_post_bytes:
+            raise ArchiveError('Archive missing or exceeds configured size')
+        data = target.read_bytes()
+        if hashlib.sha256(data).hexdigest() != old['sha256']:
+            raise ArchiveError('Archive checksum mismatch')
+        client = Client(config)
+        client.request_kind = 'image'
+        failures = []
+        for item in manifest['failures']:
+            marker = item['marker'].encode()
+            try:
+                if marker not in data:
+                    raise ArchiveError('Original image placeholder missing')
+                image, _, _ = client.fetch(item['url'],config.max_image_bytes,manifest['referer'])
+                mime = image_type(image)
+                tag = b'<img loading="lazy" src="data:'+mime.encode()+b';base64,'+base64.b64encode(image)+b'" alt="">'
+                added = (len(tag)-len(marker))*data.count(marker)
+                if len(data)+added > config.max_post_bytes:
+                    raise ArchiveError('Repaired archive exceeds configured size')
+                data = data.replace(marker,tag)
+                stats['repaired'] += 1
+                LOG.info('image_repaired archive_id=%s count=%d',archive_id,stats['repaired'])
+            except (ArchiveError,ValueError) as error:
+                failures.append(dict(item,reason=str(error)[:300]))
+                stats['failed'] += 1
+                LOG.warning('image_repair_unavailable archive_id=%s reason=%s',archive_id,str(error)[:300])
+            progress.update(stats=stats)
+        manifest['failures'] = failures
+        data = with_image_manifest(data,manifest)
+        if len(data) > config.max_post_bytes:
+            raise ArchiveError('Repaired archive exceeds configured size')
+        store.publish_images(row,data,manifest)
+        progress.update(status='finished',phase='finished',stats=stats)
+        return stats
+    except BaseException:
+        progress.update(status='failed',phase='failed',stats=stats)
+        raise
+    finally:
+        store.close()
 
 
 def crawl(config: Config, *, _lock_held=False):
@@ -1286,6 +1478,9 @@ def crawl(config: Config, *, _lock_held=False):
                                 stats['skipped'] += 1
                                 LOG.debug('history_skip tid=%s state=rejected', tid)
                                 continue
+                            candidate_url = thread_url(base,style,tid)
+                            candidate_title = next((n.text().strip() for n in document.walk() if n.tag == 'a' and
+                                link_identity(urljoin(actual,n.attrs.get('href',''))) == ('thread',tid) and n.text().strip()), '帖子 '+tid)
                             try:
                                 client.request_kind = 'post'
                                 progress.update(phase='post', tid=tid, image_attempts=0,
@@ -1298,6 +1493,7 @@ def crawl(config: Config, *, _lock_held=False):
                                     if config.min_images and error.status in {401, 403, 404, 410}:
                                         raise InsufficientImages(0, config.min_images, f'post_http_{error.status}') from None
                                     raise
+                                candidate_title = next((n.text().strip() for n in post.walk() if n.attrs.get('id') == 'thread_subject'),candidate_title)
                                 title, data = extract_post(post, client, post_url)
                                 progress.update(phase='saving')
                                 store.save(tid, title, data)
@@ -1310,6 +1506,7 @@ def crawl(config: Config, *, _lock_held=False):
                                          tid, error.available, error.required, error.reason)
                             except ArchiveError as error:
                                 stats['failed'] += 1
+                                store.record_failure(tid,candidate_title,candidate_url,error)
                                 LOG.error('post_failed tid=%s reason=%s', tid, error)
                             progress.update(stats=stats)
                         page += 1
@@ -1356,6 +1553,7 @@ def check_local(config: Config):
         if not marker.is_file() or not identity or json.loads(marker.read_text()).get('identity') != identity[0]:
             failures.append('identity_mismatch')
         for row in db.execute('SELECT * FROM archives'):
+            row = effective_archive(db,row)
             count += 1
             path = config.output_dir / row['filename']
             if Path(row['filename']).name != row['filename'] or path.is_symlink():
@@ -1377,6 +1575,8 @@ def check_local(config: Config):
             if digest != row['sha256'] or actual_size != row['size']:
                 failures.append('checksum_mismatch:' + row['tid'])
         pending = db.execute('SELECT count(*) FROM pending').fetchone()[0]
+        if db.execute('PRAGMA user_version').fetchone()[0] >= 4:
+            pending += db.execute('SELECT count(*) FROM image_jobs').fetchone()[0]
         rejected = rejected_count(db)
     print(json.dumps(dict(archives=count, rejected=rejected, pending=pending,
                          missing_files=missing, errors=failures), ensure_ascii=False))
@@ -1473,7 +1673,7 @@ def crawl_status(config):
     label = '正在检查' if running else ('上次完成' if state.get('status') == 'finished' else '上次检查中断或失败')
     stamp = str(state.get('updated_at', '')).replace('T', ' ').replace('+00:00', ' UTC')
     message = (label+' · '+stamp+' · 新增 '+str(stats.get('archived', 0))+
-               ' · 永久跳过 '+str(stats.get('rejected', 0))+' · 失败 '+str(stats.get('failed', 0)))
+               ' · 补图 '+str(stats.get('repaired', 0))+' · 永久跳过 '+str(stats.get('rejected', 0))+' · 失败 '+str(stats.get('failed', 0)))
     return dict(running=running, message=message)
 
 
@@ -1481,22 +1681,27 @@ class ManualCrawl:
     def __init__(self, config):
         self.config = config
 
-    def start(self):
+    def start(self, archive_id=None, items=None):
         # Reserve the same CLI/timer lock before acknowledging the HTTP request.
         guard = crawl_lock(self.config)
         guard.__enter__()
         try:
             Progress(self.config).update(phase='queued')
-            worker = threading.Thread(target=self.run, args=(guard,), name='manual-crawl', daemon=True)
+            worker = threading.Thread(target=self.run, args=(guard,archive_id,items), name='manual-crawl', daemon=True)
             worker.start()
         except BaseException:
             guard.__exit__(*sys.exc_info())
             raise
         LOG.info('manual_crawl_accepted')
 
-    def run(self, guard):
+    def run(self, guard, archive_id=None, items=None):
         try:
-            crawl(self.config, _lock_held=True)
+            if items is not None:
+                retry_failed_posts(self.config,items)
+            elif archive_id is None:
+                crawl(self.config, _lock_held=True)
+            else:
+                repair_images(self.config,archive_id)
         except Exception as error:
             LOG.error('manual_crawl_failed type=%s', type(error).__name__)
             try:
@@ -1507,6 +1712,157 @@ class ManualCrawl:
                 LOG.exception('manual_crawl_progress_failed')
         finally:
             guard.__exit__(None, None, None)
+
+
+def original_post_url(config, row, manifest=None):
+    if manifest and manifest.get('referer'):
+        return http_url(manifest['referer'])
+    path = config.output_dir / row['filename']
+    if path.is_file() and not path.is_symlink():
+        with path.open('rb') as file:
+            file.seek(max(0,os.fstat(file.fileno()).st_size-32768))
+            tail = file.read(32768).decode('utf-8',errors='ignore')
+        match = re.search(r'来源：<a[^>]*href="([^"]+)"',tail)
+        if match:
+            try:
+                return http_url(html.unescape(match[1]))
+            except (ValueError,ArchiveError):
+                pass
+    style = 'x' if 'forum.php' in urlsplit(config.url).path else config.style
+    return thread_url(config.url,style,str(row['tid']))
+
+
+def failure_items(db, config):
+    items = []
+    version = db.execute('PRAGMA user_version').fetchone()[0]
+    if version >= 5:
+        for row in db.execute('SELECT f.* FROM crawl_failures f WHERE forum_key=? AND NOT EXISTS '
+            '(SELECT 1 FROM archives a WHERE a.forum_key=f.forum_key AND a.tid=f.tid) AND NOT EXISTS '
+            '(SELECT 1 FROM rejected r WHERE r.forum_key=f.forum_key AND r.tid=f.tid) ORDER BY id', (config.forum_key,)):
+            items.append(dict(kind='post',id=row['id'],title=row['title'],url=row['url'],reason=row['reason']))
+    if version >= 4:
+        for row in db.execute('SELECT a.*,m.data FROM archives a JOIN image_manifests m ON a.id=m.archive_id '
+                              'WHERE a.forum_key=? ORDER BY a.id',(config.forum_key,)):
+            manifest = json.loads(row['data'])
+            if manifest['failures']:
+                items.append(dict(kind='images',id=row['id'],title=row['title'],url=manifest['referer'],
+                    reason='缺图 '+str(len(manifest['failures']))+'/'+str(manifest['total'])))
+    return items
+
+
+def retry_failed_posts(config, items):
+    aggregate = dict(archived=0,repaired=0,rejected=0,failed=0)
+    progress = Progress(config)
+    progress.update(phase='retry_failures',stats=aggregate)
+    for item in items:
+        try:
+            if item['kind'] == 'images':
+                result = repair_images(config,item['id'])
+                aggregate['repaired'] += result['repaired']
+                aggregate['failed'] += result['failed']
+            else:
+                store = Store(config)
+                try:
+                    store.recover()
+                    row = store.db.execute('SELECT * FROM crawl_failures WHERE id=? AND forum_key=?',
+                        (item['id'],config.forum_key)).fetchone()
+                    if row and not store.terminal(row['tid']):
+                        try:
+                            client = Client(config)
+                            client.progress = progress
+                            client.request_kind = 'post'
+                            try:
+                                post,actual = client.page(row['url'])
+                            except FetchError as error:
+                                if config.min_images and error.status in {401,403,404,410}:
+                                    raise InsufficientImages(0,config.min_images,f'post_http_{error.status}') from None
+                                raise
+                            title,data = extract_post(post,client,actual)
+                            store.save(row['tid'],title,data)
+                            aggregate['archived'] += 1
+                        except InsufficientImages as error:
+                            store.reject(row['tid'],error)
+                            aggregate['rejected'] += 1
+                        except ArchiveError as error:
+                            store.record_failure(row['tid'],row['title'],row['url'],error)
+                            aggregate['failed'] += 1
+                finally:
+                    store.close()
+        except (ArchiveError,OSError,sqlite3.Error) as error:
+            LOG.error('failure_retry_failed kind=%s id=%s reason=%s',item['kind'],item['id'],error)
+            aggregate['failed'] += 1
+        progress.update(status='running',phase='retry_failures',stats=aggregate)
+    progress.update(status='finished',phase='finished',stats=aggregate)
+    return aggregate
+
+
+def disk_usage(roots):
+    seen, total, errors = set(),0,0
+    stack = list(roots)
+    while stack:
+        path = Path(stack.pop())
+        try:
+            info = path.lstat()
+            if path.is_symlink() or (info.st_dev,info.st_ino) in seen:
+                continue
+            seen.add((info.st_dev,info.st_ino))
+            total += info.st_blocks*512 if hasattr(info,'st_blocks') else info.st_size
+            if path.is_dir():
+                with os.scandir(path) as children:
+                    stack.extend(Path(entry.path) for entry in children)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            errors += 1
+    return dict(bytes=total,errors=errors,updated_at=datetime.now(timezone.utc).isoformat())
+
+
+class DiskStats:
+    def __init__(self,config):
+        self.roots = (config.output_dir,config.db_path.parent)
+        self.value = None
+        self.lock = threading.Lock()
+        self.scanning = False
+        self.updated = 0
+        self.refresh()
+
+    def refresh(self):
+        with self.lock:
+            if self.scanning:
+                return
+            self.scanning = True
+        def scan():
+            try:
+                result = disk_usage(self.roots)
+                with self.lock:
+                    self.value,self.updated = result,time.monotonic()
+            finally:
+                with self.lock:
+                    self.scanning = False
+        threading.Thread(target=scan,name='disk-stats',daemon=True).start()
+
+    def snapshot(self):
+        if time.monotonic()-self.updated > 60:
+            self.refresh()
+        with self.lock:
+            return dict(self.value) if self.value else None
+
+
+def render_failure_dialog(prefix, items, csrf, running):
+    content = '<button type="button" id="show-failures">失败 '+str(len(items))+'</button>'
+    content += '<dialog id="failures-dialog"><form method="dialog"><button>关闭</button></form><h2>失败帖子</h2>'
+    def form(action,label):
+        return ('<form method="post" action="'+prefix+action+'"><input type="hidden" name="csrf" value="'+csrf+'">'
+                '<button type="submit"'+(' disabled' if running else '')+'>'+label+'</button></form>')
+    if items:
+        content += form('/api/failures/retry-all','重试所有')
+    else:
+        content += '<p>没有待重试的帖子。</p>'
+    content += '<table class="archive-list"><thead><tr><th>标题</th><th>原因</th><th>操作</th></tr></thead><tbody>'
+    for item in items:
+        action = '/api/post/'+str(item['id'])+'/retry-images' if item['kind']=='images' else '/api/failures/post/'+str(item['id'])+'/retry'
+        content += '<tr><td><a target="_blank" rel="noreferrer" href="'+html.escape(item['url'],quote=True)+'">'+html.escape(item['title'])+'</a></td><td>'+html.escape(item['reason'])+'</td><td>'+form(action,'重试')+'</td></tr>'
+    return content+'</tbody></table></dialog>'
 
 
 def make_web_server(config: Config):
@@ -1520,6 +1876,7 @@ def make_web_server(config: Config):
         raise ArchiveError('Remote Web binding requires web.token_file; use a local HTTPS reverse proxy')
     csrf_token = secrets.token_urlsafe(32)
     manual = ManualCrawl(config)
+    disks = DiskStats(config)
     cache_lock = threading.Lock()
     cached_state = [0.0, {}]
 
@@ -1537,7 +1894,7 @@ def make_web_server(config: Config):
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Referrer-Policy', 'same-origin')
             self.send_header('X-Frame-Options', 'DENY')
-            self.send_header('Content-Security-Policy', CSP.replace("form-action 'none'", "form-action 'self'") + "; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; img-src-elem 'self' data:")
+            self.send_header('Content-Security-Policy', CSP.replace("form-action 'none'", "form-action 'self'") + "; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; frame-src 'self'; img-src-elem 'self' data:")
             for key, value in (extra or {}).items():
                 self.send_header(key, value)
             self.end_headers()
@@ -1559,7 +1916,10 @@ def make_web_server(config: Config):
             self.close_connection = True
             if not self.authenticated():
                 return
-            if self.path != prefix+'/api/crawl':
+            repair_match = re.fullmatch(re.escape(prefix)+r'/api/post/(\d+)/retry-images',self.path)
+            failed_match = re.fullmatch(re.escape(prefix)+r'/api/failures/post/(\d+)/retry',self.path)
+            retry_all = self.path == prefix+'/api/failures/retry-all'
+            if self.path != prefix+'/api/crawl' and not repair_match and not failed_match and not retry_all:
                 return self.send_data(b'Not found', 'text/plain', 404)
             origin = self.headers.get('Origin')
             try:
@@ -1588,13 +1948,32 @@ def make_web_server(config: Config):
                     not hmac.compare_digest(values['csrf'][0].encode('utf-8'), csrf_token.encode())):
                 return self.send_data(b'Invalid CSRF token', 'text/plain', 403)
             try:
-                manual.start()
+                if failed_match or retry_all:
+                    with readonly_db(config) as db:
+                        items = failure_items(db,config)
+                    if failed_match:
+                        items = [item for item in items if item['kind']=='post' and item['id']==int(failed_match[1])]
+                    if not items:
+                        return self.send_data(b'No pending failures', 'text/plain',409)
+                    manual.start(items=items)
+                elif repair_match:
+                    archive_id = int(repair_match[1])
+                    with readonly_db(config) as db:
+                        row = db.execute('SELECT * FROM archives WHERE id=? AND forum_key=?', (archive_id,config.forum_key)).fetchone()
+                        manifest = stored_manifest(db,archive_id) if row else None
+                    if not row or not (config.output_dir/row['filename']).is_file():
+                        return self.send_data(b'Archive not found', 'text/plain',404)
+                    if not manifest or not manifest['failures']:
+                        return self.send_data(b'No recorded failed images', 'text/plain',409)
+                    manual.start(archive_id)
+                else:
+                    manual.start()
             except ArchiveError:
                 return self.send_data('已有检查任务正在运行，请返回列表查看。'.encode(), 'text/plain; charset=utf-8', 409)
-            except (OSError, RuntimeError):
+            except (OSError, RuntimeError, sqlite3.Error):
                 LOG.exception('manual_crawl_start_failed')
                 return self.send_data(b'Unable to start crawl', 'text/plain', 503)
-            return self.send_data(b'', 'text/plain', 303, {'Location': prefix+'/'})
+            return self.send_data(b'', 'text/plain', 303, {'Location': prefix+'/post/'+repair_match[1] if repair_match else prefix+'/'})
 
         def do_HEAD(self):
             self.do_GET()
@@ -1636,11 +2015,18 @@ def make_web_server(config: Config):
             if path == '/app.js':
                 script = "if('serviceWorker' in navigator)navigator.serviceWorker.register("+json.dumps(prefix+'/sw.js')+",{scope:"+json.dumps(prefix+'/')+"}).catch(()=>{});"
                 script += "const status=document.getElementById('crawl-status');if(status){const button=document.getElementById('crawl-button');let busy=button.disabled;setInterval(async()=>{try{const r=await fetch("+json.dumps(prefix+'/api/crawl/state')+",{cache:'no-store'});if(!r.ok)return;const s=await r.json();status.textContent=s.message;button.disabled=s.running;if(busy&&!s.running){location.reload();}busy=s.running;}catch{}},3000);}"
+                script += "const dialog=document.getElementById('failures-dialog');document.getElementById('show-failures')?.addEventListener('click',()=>dialog.showModal());const disk=document.getElementById('disk-usage');if(disk){const refreshDisk=async()=>{try{const r=await fetch("+json.dumps(prefix+'/api/disk')+",{cache:'no-store'});if(!r.ok)return;const d=await r.json();if(d)disk.textContent='存档及状态磁盘占用：'+(d.bytes/1048576).toFixed(2)+' MiB'+(d.errors?'（统计不完整）':'');}catch{}};refreshDisk();setInterval(refreshDisk,60000);}"
                 return self.send_data(script.encode(), 'text/javascript')
             if path == '/offline':
                 return self.send_data(shell('离线阅读', '<h1>当前处于离线状态</h1><p>请打开已下载的 HTML 存档继续阅读。</p>'))
             if path == '/api/crawl/state':
                 return self.send_data(json.dumps(crawl_status(config), ensure_ascii=False).encode(), 'application/json')
+            if path == '/api/failures':
+                with readonly_db(config) as db:
+                    items = failure_items(db,config)
+                return self.send_data(json.dumps(items,ensure_ascii=False).encode(),'application/json')
+            if path == '/api/disk':
+                return self.send_data(json.dumps(disks.snapshot()).encode(),'application/json')
             if path == '/api/debug/state':
                 with cache_lock:
                     if time.monotonic()-cached_state[0] > 5:
@@ -1650,8 +2036,9 @@ def make_web_server(config: Config):
                                 archives=db.execute('SELECT count(*) FROM archives').fetchone()[0],
                                 rejected=rejected_count(db),
                                 pending=db.execute('SELECT count(*) FROM pending').fetchone()[0],
-                                last_run=json.loads(latest[0]) if latest else None)]
-                    result = json.dumps(dict(cached_state[1], current_run=read_progress(config))).encode()
+                                last_run=json.loads(latest[0]) if latest else None,
+                                failure_posts=len(failure_items(db,config)))]
+                    result = json.dumps(dict(cached_state[1], current_run=read_progress(config),disk=disks.snapshot())).encode()
                 return self.send_data(result, 'application/json')
             if path == '/':
                 try:
@@ -1661,11 +2048,12 @@ def make_web_server(config: Config):
                 try:
                     with readonly_db(config) as db:
                         count, rows = listing_rows(db, page, size, sort)
+                        failures = failure_items(db,config)
                 except ArchiveError:
                     if (config.db_path.exists() or (config.output_dir / '.discuz-archive.json').exists()
                             or any(config.output_dir.glob('*.html'))):
                         raise
-                    count, rows = 0, []
+                    count, rows, failures = 0, [], []
                 content = render_listing(prefix, count, rows, page, size, sort)
                 state = crawl_status(config)
                 controls = ('<section><form method="post" action="'+prefix+'/api/crawl">'
@@ -1673,12 +2061,17 @@ def make_web_server(config: Config):
                     '<button id="crawl-button" type="submit"'+(' disabled' if state['running'] else '')+
                     '>立即检查</button></form><p id="crawl-status" class="muted" role="status">'+
                     html.escape(state['message'])+'</p></section>')
+                usage = disks.snapshot()
+                label = ('%.2f MiB' % (usage['bytes']/1024**2))+('（统计不完整）' if usage['errors'] else '') if usage else '正在统计…'
+                controls += '<p class="muted" id="disk-usage">存档及状态磁盘占用：'+label+'</p>'
+                controls += render_failure_dialog(prefix,failures,csrf_token,state['running'])
                 content = content.replace('<form class="toolbar"', controls+'<form class="toolbar"', 1)
                 return self.send_data(shell('帖子存档', content, web=True, base_path=prefix))
             match = re.fullmatch(r'/post/(\d+)', path)
             if match:
                 with readonly_db(config) as db:
                     row = db.execute('SELECT * FROM archives WHERE id=?', (int(match[1]),)).fetchone()
+                    manifest = stored_manifest(db,int(match[1])) if row else None
                 if row:
                     filename = row['filename']
                     file = config.output_dir / filename
@@ -1686,24 +2079,51 @@ def make_web_server(config: Config):
                         raise ArchiveError('Unsafe local archive path')
                     if not file.is_file():
                         return self.send_data('此存档已移出本地目录。'.encode(), 'text/plain; charset=utf-8', 404)
-                    disposition = 'attachment' if parse_qs(parts.query).get('download') == ['1'] else 'inline'
+                    options = parse_qs(parts.query)
+                    if 'download' not in options and 'raw' not in options:
+                        state = crawl_status(config)
+                        content = '<p><a href="'+prefix+'/">返回列表</a></p><h1>'+html.escape(row['title'])+'</h1>'
+                        source = original_post_url(config,row,manifest)
+                        content += '<p><a rel="noreferrer" target="_blank" href="'+html.escape(source,quote=True)+'">原帖</a></p>'
+                        if manifest is None:
+                            content += '<p>此旧存档未记录失败图片清单，无法增量重试。</p>'
+                        else:
+                            failed = len(manifest['failures'])
+                            content += '<p>原帖 '+str(failed)+'/'+str(manifest['total'])+' 张图片下载失败</p>'
+                            if failed:
+                                content += ('<form method="post" action="'+prefix+'/api/post/'+str(row['id'])+'/retry-images">'
+                                    '<input type="hidden" name="csrf" value="'+csrf_token+'">'
+                                    '<button id="crawl-button" type="submit"'+(' disabled' if state['running'] else '')+'>重试失败图片</button></form>'
+                                    '<p class="muted">仅补齐首次存档失败图片，保留原正文。</p>')
+                            else:
+                                content += '<button id="crawl-button" hidden'+(' disabled' if state['running'] else '')+'>检查中</button>'
+                            content += '<p id="crawl-status" class="muted" role="status">'+html.escape(state['message'])+'</p>'
+                        content += ('<p><a href="'+prefix+'/post/'+str(row['id'])+'?download=1">下载单文件存档</a></p>'
+                            '<iframe title="存档正文" sandbox="" src="'+prefix+'/post/'+str(row['id'])+'?raw=1" '
+                            'style="width:100%;height:85vh;border:0"></iframe>')
+                        return self.send_data(shell(row['title'],content,web=True,base_path=prefix))
+                    disposition = 'attachment' if options.get('download') == ['1'] else 'inline'
                     # Stream instead of materializing potentially large embedded GIF archives.
                     try:
                         src = file.open('rb')
                     except FileNotFoundError:
                         return self.send_data('此存档已移出本地目录。'.encode(), 'text/plain; charset=utf-8', 404)
                     with src:
+                        first = src.read(65536) if disposition == 'inline' else b''
+                        shown = re.sub(rb'(<div class="meta">)(.*?)(</div>)',
+                            lambda m: m[1]+m[2].replace('发短消息'.encode(),b'')+m[3],first,count=1,flags=re.S)
                         self.send_response(200)
                         self.send_header('Content-Type', 'text/html; charset=utf-8')
-                        self.send_header('Content-Length', str(os.fstat(src.fileno()).st_size))
+                        self.send_header('Content-Length', str(os.fstat(src.fileno()).st_size-len(first)+len(shown)))
                         self.send_header('Content-Disposition', disposition + "; filename*=UTF-8''" + quote(filename))
                         self.send_header('Content-Security-Policy', CSP + '; sandbox')
                         self.send_header('Cache-Control', 'no-store')
                         self.send_header('Referrer-Policy', 'no-referrer')
                         self.send_header('X-Content-Type-Options', 'nosniff')
-                        self.send_header('X-Frame-Options', 'DENY')
+                        self.send_header('X-Frame-Options', 'SAMEORIGIN')
                         self.end_headers()
                         if self.command != 'HEAD':
+                            self.wfile.write(shown)
                             shutil.copyfileobj(src, self.wfile, length=128*1024)
                     return
             self.send_data(b'Not found', 'text/plain', 404)
