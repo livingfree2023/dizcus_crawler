@@ -59,3 +59,5 @@ HTTP 测试需要绑定本地回环端口；受限环境需授权。没有 pip �
 1.8.1目标部署已私有备份后完成：既有无首楼精确错误1条转不可用终态，crawl_failures2→1、unavailable20→21；archives510/rejected209/pending0保持。纯Tunnel HTTPS认证API200/version1.8.1、未认证401，Web/timer active。未触发真实抓取，网络绑定与Caddy不变。
 
 1.9.0同页及确认删除：Python3.14全167项通过（54.940秒），Python3.12阅读/删除17项专项通过（2.201秒）。流式最终诊断调整后17项再次通过（2.230秒）。覆盖脚本/表单/事件/外部媒体过滤、布尔属性、跨块PM、标题/ID隔离、大GIF及128KiB读块，HTTP读/HEAD/原文件及下载字节不变；删除认证/CSRF/Origin/confirm/锁、前后崩溃恢复、替换/软链保护、历史去重与schema6迁移。中性浏览器测得h1=1、iframe=0、内部纵向滚动容器=0；补图1/2→0/2成功，并只查看删除确认页。真实删除仅由临时数据的HTTP/模块测试验证。
+
+1.9.0生产只读验证：备份后schema7迁移，510存档/209阈值跳过/0待提交保持；Web及timer active，Tunnel HTTPS未认证401、认证首页/API200、帖子HEAD inline200及禁止frame、删除确认GET200；deleted/pending_deletions均0。未对真实存档执行删除测试，未触发源站抓取。
