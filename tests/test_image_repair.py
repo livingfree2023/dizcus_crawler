@@ -248,7 +248,7 @@ class ImageRepairTests(unittest.TestCase):
             self.assertEqual(self.request(port,url+'?raw=1')[2],original)
             status,_,body=self.request(port,url+'?info=1')
             self.assertEqual(status,200)
-            self.assertIn('无法增量重试'.encode(),body)
+            self.assertIn('重扫原帖并补图'.encode(),body)
             self.assertNotIn(b'retry-images',body)
             csrf=re.search(rb'name="csrf" value="([^"]+)"',self.request(port,'/archive/')[2])[1].decode()
             self.assertEqual(self.post(port,row['id'],csrf)[0],409)

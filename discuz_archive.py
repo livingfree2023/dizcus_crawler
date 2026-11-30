@@ -38,13 +38,17 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit, quo
 from urllib.request import Request, build_opener, HTTPCookieProcessor, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 
-VERSION = '1.7.0'
+VERSION = '1.8.0'
 LOG = logging.getLogger('discuz-archive')
 TRACE = secrets.token_hex(6)
 VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
 
 
 class ArchiveError(RuntimeError):
+    pass
+
+
+class ThreadUnavailable(ArchiveError):
     pass
 
 
@@ -652,6 +656,39 @@ class ImageWindow:
         self.pool.shutdown(wait=True, cancel_futures=True)
 
 
+def image_candidates(body, container, config, page):
+    included = {id(n) for n in body.walk()}
+    urls = []
+    nodes = list(body.walk()) + [n for n in container.walk() if id(n) not in included]
+    for node in nodes:
+        if node.tag != 'img' or not (id(node) in included or node.attrs.get('id', '').startswith('aimg_') or node.attrs.get('aid')):
+            continue
+        scope = [node]
+        for ancestor in node.ancestors():
+            scope.append(ancestor)
+            if ancestor is container:
+                break
+        if any(discard(n, config) or needs_access(n) for n in scope):
+            continue
+        a = node.attrs
+        source = next((a.get(k) for k in ('zoomfile','file','data-original','data-src','src') if a.get(k)), '')
+        if (not source or source.startswith('data:') or '/smiley/' in source or '/smilies/' in source
+                or a.get('width') == '1' and a.get('height') == '1'):
+            continue
+        try:
+            url = http_url(urljoin(page, source))
+            if re.search(r'(?:^|/)(?:static/image/common|images/default)/(?:none|loading|imgloading|placeholder)\.(?:gif|png)$', urlsplit(url).path, re.I):
+                continue
+            host = urlsplit(url).hostname or ''
+            if any(host == h or host.endswith('.'+h) for h in config.ad_hosts):
+                continue
+            if url not in urls:
+                urls.append(url)
+        except (ArchiveError, ValueError):
+            continue
+    return urls
+
+
 class Cleaner:
     def __init__(self, client: Client, page: str):
         self.client, self.config, self.page = client, client.config, page
@@ -665,35 +702,7 @@ class Cleaner:
     def prepare(self, body, container):
         if self.config.image_workers == 1:
             return
-        included = {id(n) for n in body.walk()}
-        urls = []
-        nodes = list(body.walk()) + [n for n in container.walk() if id(n) not in included]
-        for node in nodes:
-            if node.tag != 'img' or not (id(node) in included or node.attrs.get('id', '').startswith('aimg_') or node.attrs.get('aid')):
-                continue
-            scope = [node]
-            for ancestor in node.ancestors():
-                scope.append(ancestor)
-                if ancestor is container:
-                    break
-            if any(discard(n, self.config) or needs_access(n) for n in scope):
-                continue
-            a = node.attrs
-            source = next((a.get(k) for k in ('zoomfile','file','data-original','data-src','src') if a.get(k)), '')
-            if (not source or source.startswith('data:') or '/smiley/' in source or '/smilies/' in source
-                    or a.get('width') == '1' and a.get('height') == '1'):
-                continue
-            try:
-                url = http_url(urljoin(self.page, source))
-                if re.search(r'(?:^|/)(?:static/image/common|images/default)/(?:none|loading|imgloading|placeholder)\.(?:gif|png)$', urlsplit(url).path, re.I):
-                    continue
-                host = urlsplit(url).hostname or ''
-                if any(host == h or host.endswith('.'+h) for h in self.config.ad_hosts):
-                    continue
-                if url not in urls:
-                    urls.append(url)
-            except (ArchiveError, ValueError):
-                continue
+        urls = image_candidates(body,container,self.config,self.page)
         if urls:
             self.window = ImageWindow(self.client, self.page, urls[:1000])
 
@@ -924,7 +933,7 @@ def extract_post(root: Node, client: Client, page: str):
         if node.tag == 'strong':
             m = re.fullmatch(r'\s*(\d+)\s*#\s*', node.text())
             if m and int(m[1]) != 1:
-                raise ArchiveError('Server returned a reply instead of the first floor')
+                raise ThreadUnavailable('Server returned a reply instead of the first floor')
     author_node = next((n for n in container.walk() if n.tag == 'a' and
                         ('uid=' in n.attrs.get('href', '') or 'xw1' in n.classes()) and
                         '发短消息' not in n.text() and not re.search(r'(?:action=send|mod=spacecp.*ac=pm)',n.attrs.get('href',''))), None)
@@ -1064,7 +1073,24 @@ CREATE TABLE IF NOT EXISTS image_jobs(
 CREATE TABLE IF NOT EXISTS crawl_failures(
  id INTEGER PRIMARY KEY, forum_key TEXT NOT NULL, tid TEXT NOT NULL, title TEXT NOT NULL,
  url TEXT NOT NULL, reason TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(forum_key,tid));
-PRAGMA user_version=5;
+CREATE TABLE IF NOT EXISTS unavailable_threads(
+ forum_key TEXT NOT NULL, tid TEXT NOT NULL, reason TEXT NOT NULL, marked_at TEXT NOT NULL,
+ PRIMARY KEY(forum_key,tid));
+CREATE TRIGGER IF NOT EXISTS unavailable_immutable_update BEFORE UPDATE ON unavailable_threads
+ BEGIN SELECT RAISE(ABORT,'unavailable threads are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS unavailable_immutable_delete BEFORE DELETE ON unavailable_threads
+ BEGIN SELECT RAISE(ABORT,'unavailable threads are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS unavailable_excludes_archive BEFORE INSERT ON archives
+ WHEN EXISTS(SELECT 1 FROM unavailable_threads u WHERE u.forum_key=NEW.forum_key AND u.tid=NEW.tid)
+ BEGIN SELECT RAISE(ABORT,'thread is permanently unavailable'); END;
+CREATE TRIGGER IF NOT EXISTS unavailable_excludes_pending BEFORE INSERT ON pending
+ WHEN EXISTS(SELECT 1 FROM unavailable_threads u WHERE u.forum_key=NEW.forum_key AND u.tid=NEW.tid)
+ BEGIN SELECT RAISE(ABORT,'thread is permanently unavailable'); END;
+INSERT OR IGNORE INTO unavailable_threads(forum_key,tid,reason,marked_at)
+ SELECT forum_key,tid,reason,updated_at FROM crawl_failures
+ WHERE reason='Server returned a reply instead of the first floor';
+DELETE FROM crawl_failures WHERE reason='Server returned a reply instead of the first floor';
+PRAGMA user_version=6;
 '''
 
 
@@ -1094,6 +1120,12 @@ def effective_archive(db, row):
         if latest:
             result.update(sha256=latest['sha256'], size=latest['size'])
     return result
+
+
+def unavailable_thread(db, forum_key, tid):
+    if db.execute('PRAGMA user_version').fetchone()[0] < 6:
+        return False
+    return bool(db.execute('SELECT 1 FROM unavailable_threads WHERE forum_key=? AND tid=?',(forum_key,tid)).fetchone())
 
 
 def stored_manifest(db, archive_id):
@@ -1127,8 +1159,8 @@ class Store:
         if existed:
             tables = {x[0] for x in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             version = self.db.execute('PRAGMA user_version').fetchone()[0]
-            required = {'archives', 'pending', 'meta'} | ({'rejected'} if version >= 2 else set()) | ({'archive_dates'} if version >= 3 else set()) | ({'image_manifests','image_versions','image_jobs'} if version >= 4 else set()) | ({'crawl_failures'} if version >= 5 else set())
-            if not required <= tables or version not in {1, 2, 3, 4, 5}:
+            required = {'archives', 'pending', 'meta'} | ({'rejected'} if version >= 2 else set()) | ({'archive_dates'} if version >= 3 else set()) | ({'image_manifests','image_versions','image_jobs'} if version >= 4 else set()) | ({'crawl_failures'} if version >= 5 else set()) | ({'unavailable_threads'} if version >= 6 else set())
+            if not required <= tables or version not in {1, 2, 3, 4, 5, 6}:
                 raise ArchiveError('Unknown or incomplete history schema; do not initialize over existing archives')
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('PRAGMA synchronous=FULL')
@@ -1176,8 +1208,19 @@ class Store:
         return self.db.execute('SELECT * FROM rejected WHERE forum_key=? AND tid=?',
                                (self.config.forum_key, tid)).fetchone()
 
+    def unavailable(self,tid):
+        return unavailable_thread(self.db,self.config.forum_key,tid)
+
+    def mark_unavailable(self,tid,error):
+        with self.db:
+            self.clear_failure(tid)
+            cursor = self.db.execute('INSERT OR IGNORE INTO unavailable_threads VALUES(?,?,?,?)',
+                (self.config.forum_key,tid,str(error),datetime.now(timezone.utc).isoformat()))
+        LOG.info('thread_unavailable tid=%s reason=%s',tid,str(error))
+        return bool(cursor.rowcount)
+
     def terminal(self, tid):
-        return bool(self.known(tid) or self.rejection(tid))
+        return bool(self.known(tid) or self.rejection(tid) or self.unavailable(tid))
 
     def reject(self, tid: str, error: InsufficientImages):
         if self.terminal(tid):
@@ -1323,6 +1366,100 @@ class Store:
         self.finish_images(job)
 
 
+def legacy_candidates(root, config, page):
+    body = next((n for n in root.walk() if re.fullmatch(r'postmessage_\d+',n.attrs.get('id',''))),None)
+    if body is None:
+        raise ArchiveError('No accessible main post for legacy image scan')
+    pid = body.attrs['id'].split('_')[-1]
+    container = next((n for n in body.ancestors() if n.attrs.get('id') in {'post_'+pid,'pid'+pid}),body)
+    scope = [body]
+    for ancestor in body.ancestors():
+        scope.append(ancestor)
+        if ancestor is container:
+            break
+    if any(needs_access(n) for n in scope):
+        raise ArchiveError('Legacy main post requires additional access')
+    for node in container.walk():
+        if node.tag == 'strong':
+            floor = re.fullmatch(r'\s*(\d+)\s*#\s*',node.text())
+            if floor and int(floor[1]) != 1:
+                raise ThreadUnavailable('Server returned a reply instead of the first floor')
+    urls = image_candidates(body,container,config,page)
+    if not urls or len(urls)>1000:
+        raise ArchiveError('Legacy scan found no usable images or exceeded image count limit')
+    return urls
+
+
+def embedded_image_hashes(data):
+    hashes = set()
+    pattern = rb'<img\b[^>]*\bsrc=["\']data:image/[^;,"\']+;base64,([A-Za-z0-9+/=\s]+)["\']'
+    for match in re.finditer(pattern,data,re.I):
+        try:
+            image = base64.b64decode(re.sub(rb'\s+',b'',match[1]),validate=True)
+        except ValueError:
+            raise ArchiveError('Invalid embedded image in legacy archive') from None
+        hashes.add(hashlib.sha256(image).hexdigest())
+    return hashes
+
+
+def bootstrap_legacy_images(config, archive_id):
+    progress = Progress(config)
+    progress.update(phase='legacy_image_scan',stats=dict(archived=0,repaired=0,rejected=0,failed=0))
+    store = Store(config)
+    try:
+        store.recover()
+        row = store.db.execute('SELECT * FROM archives WHERE id=? AND forum_key=?',
+                               (archive_id,config.forum_key)).fetchone()
+        if row is not None and store.unavailable(row['tid']):
+            stats = dict(archived=0,repaired=0,rejected=0,failed=0,skipped=1,unavailable=1)
+            progress.update(status='finished',phase='unavailable',stats=stats)
+            return stats
+        if row is None or stored_manifest(store.db,archive_id) is not None:
+            raise ArchiveError('Legacy archive missing or already has an image manifest')
+        target = store.path(row['filename'])
+        old = effective_archive(store.db,row)
+        if not target.is_file() or target.stat().st_size>config.max_post_bytes:
+            raise ArchiveError('Legacy archive missing or exceeds configured size')
+        data = target.read_bytes()
+        if hashlib.sha256(data).hexdigest()!=old['sha256']:
+            raise ArchiveError('Legacy archive checksum mismatch')
+        known = embedded_image_hashes(data)
+        client = Client(config)
+        client.progress = progress
+        client.request_kind = 'legacy_scan'
+        root,actual = client.page(original_post_url(config,row))
+        if link_identity(actual) != ('thread',str(row['tid'])):
+            raise ArchiveError('Legacy scan redirected to a different thread')
+        urls = legacy_candidates(root,config,actual)
+        failures = [dict(url=url,marker='<!--discuz-legacy:'+hashlib.sha256(url.encode()).hexdigest()+'-->',
+                         reason='awaiting_content_comparison') for url in urls]
+        manifest = dict(legacy=True,referer=actual,total=len(urls),known_hashes=sorted(known),failures=failures)
+        section = ('<section id="discuz-legacy-supplement"><h2>补图</h2>'
+                   '<p class="muted">来自重扫时的原帖图片集，原正文及已有图片保持不变。</p>'+
+                   ''.join(item['marker'] for item in failures)+'</section>').encode()
+        position = data.rfind(b'</article>')
+        position = position+len(b'</article>') if position>=0 else data.rfind(b'</main>')
+        if position<0:
+            raise ArchiveError('Unsupported legacy HTML layout; unchanged')
+        data = with_image_manifest(data[:position]+section+data[position:],manifest)
+        if len(data)>config.max_post_bytes:
+            raise ArchiveError('Legacy supplement exceeds configured archive size')
+        # Persist discovery before downloads so later retries need no source-page request.
+        store.publish_images(row,data,manifest)
+        LOG.info('legacy_manifest_created archive_id=%s candidates=%d existing_images=%d',archive_id,len(urls),len(known))
+    except ThreadUnavailable as error:
+        store.mark_unavailable(row['tid'],error)
+        stats = dict(archived=0,repaired=0,rejected=0,failed=0,skipped=1,unavailable=1)
+        progress.update(status='finished',phase='unavailable',stats=stats)
+        return stats
+    except BaseException:
+        progress.update(status='failed',phase='legacy_scan_failed')
+        raise
+    finally:
+        store.close()
+    return repair_images(config,archive_id)
+
+
 def repair_images(config, archive_id):
     progress = Progress(config)
     stats = dict(archived=0,rejected=0,failed=0,repaired=0)
@@ -1334,6 +1471,10 @@ def repair_images(config, archive_id):
                                (archive_id,config.forum_key)).fetchone()
         if not row:
             raise ArchiveError('Archive not found')
+        if store.unavailable(row['tid']):
+            stats.update(skipped=1,unavailable=1)
+            progress.update(status='finished',phase='unavailable',stats=stats)
+            return stats
         manifest = stored_manifest(store.db,archive_id)
         if not manifest or not manifest['failures']:
             raise ArchiveError('No recorded failed images to retry')
@@ -1347,6 +1488,7 @@ def repair_images(config, archive_id):
         client = Client(config)
         client.request_kind = 'image'
         failures = []
+        known = set(manifest.get('known_hashes',[]))
         for item in manifest['failures']:
             marker = item['marker'].encode()
             try:
@@ -1354,12 +1496,20 @@ def repair_images(config, archive_id):
                     raise ArchiveError('Original image placeholder missing')
                 image, _, _ = client.fetch(item['url'],config.max_image_bytes,manifest['referer'])
                 mime = image_type(image)
+                digest = hashlib.sha256(image).hexdigest()
+                duplicate = manifest.get('legacy') and digest in known
                 tag = b'<img loading="lazy" src="data:'+mime.encode()+b';base64,'+base64.b64encode(image)+b'" alt="">'
+                if duplicate:
+                    tag = b''
                 added = (len(tag)-len(marker))*data.count(marker)
                 if len(data)+added > config.max_post_bytes:
                     raise ArchiveError('Repaired archive exceeds configured size')
                 data = data.replace(marker,tag)
-                stats['repaired'] += 1
+                if duplicate:
+                    stats['matched'] = stats.get('matched',0)+1
+                else:
+                    stats['repaired'] += 1
+                    known.add(digest)
                 LOG.info('image_repaired archive_id=%s count=%d',archive_id,stats['repaired'])
             except (ArchiveError,ValueError) as error:
                 failures.append(dict(item,reason=str(error)[:300]))
@@ -1367,6 +1517,8 @@ def repair_images(config, archive_id):
                 LOG.warning('image_repair_unavailable archive_id=%s reason=%s',archive_id,str(error)[:300])
             progress.update(stats=stats)
         manifest['failures'] = failures
+        if manifest.get('legacy'):
+            manifest['known_hashes'] = sorted(known)
         data = with_image_manifest(data,manifest)
         if len(data) > config.max_post_bytes:
             raise ArchiveError('Repaired archive exceeds configured size')
@@ -1474,6 +1626,9 @@ def crawl(config: Config, *, _lock_held=False):
                                 stats['skipped'] += 1
                                 LOG.debug('history_skip tid=%s state=archived', tid)
                                 continue
+                            if store.unavailable(tid):
+                                stats['skipped'] += 1
+                                continue
                             if store.rejection(tid):
                                 stats['skipped'] += 1
                                 LOG.debug('history_skip tid=%s state=rejected', tid)
@@ -1499,6 +1654,10 @@ def crawl(config: Config, *, _lock_held=False):
                                 store.save(tid, title, data)
                                 stats['archived'] += 1
                                 LOG.info('archived tid=%s bytes=%d', tid, len(data))
+                            except ThreadUnavailable as error:
+                                store.mark_unavailable(tid,error)
+                                stats['skipped'] += 1
+                                stats['unavailable'] = stats.get('unavailable',0)+1
                             except InsufficientImages as error:
                                 if store.reject(tid, error):
                                     stats['rejected'] += 1
@@ -1673,7 +1832,7 @@ def crawl_status(config):
     label = '正在检查' if running else ('上次完成' if state.get('status') == 'finished' else '上次检查中断或失败')
     stamp = str(state.get('updated_at', '')).replace('T', ' ').replace('+00:00', ' UTC')
     message = (label+' · '+stamp+' · 新增 '+str(stats.get('archived', 0))+
-               ' · 补图 '+str(stats.get('repaired', 0))+' · 永久跳过 '+str(stats.get('rejected', 0))+' · 失败 '+str(stats.get('failed', 0)))
+               ' · 补图 '+str(stats.get('repaired', 0))+' · 永久跳过 '+str(stats.get('rejected', 0)+stats.get('unavailable',0))+' · 失败 '+str(stats.get('failed', 0)))
     return dict(running=running, message=message)
 
 
@@ -1681,22 +1840,24 @@ class ManualCrawl:
     def __init__(self, config):
         self.config = config
 
-    def start(self, archive_id=None, items=None):
+    def start(self, archive_id=None, items=None, legacy_id=None):
         # Reserve the same CLI/timer lock before acknowledging the HTTP request.
         guard = crawl_lock(self.config)
         guard.__enter__()
         try:
             Progress(self.config).update(phase='queued')
-            worker = threading.Thread(target=self.run, args=(guard,archive_id,items), name='manual-crawl', daemon=True)
+            worker = threading.Thread(target=self.run, args=(guard,archive_id,items,legacy_id), name='manual-crawl', daemon=True)
             worker.start()
         except BaseException:
             guard.__exit__(*sys.exc_info())
             raise
         LOG.info('manual_crawl_accepted')
 
-    def run(self, guard, archive_id=None, items=None):
+    def run(self, guard, archive_id=None, items=None, legacy_id=None):
         try:
-            if items is not None:
+            if legacy_id is not None:
+                bootstrap_legacy_images(self.config,legacy_id)
+            elif items is not None:
                 retry_failed_posts(self.config,items)
             elif archive_id is None:
                 crawl(self.config, _lock_held=True)
@@ -1735,14 +1896,16 @@ def original_post_url(config, row, manifest=None):
 def failure_items(db, config):
     items = []
     version = db.execute('PRAGMA user_version').fetchone()[0]
+    post_dead = ' AND NOT EXISTS(SELECT 1 FROM unavailable_threads u WHERE u.forum_key=f.forum_key AND u.tid=f.tid)' if version>=6 else ''
+    image_dead = ' AND NOT EXISTS(SELECT 1 FROM unavailable_threads u WHERE u.forum_key=a.forum_key AND u.tid=a.tid)' if version>=6 else ''
     if version >= 5:
         for row in db.execute('SELECT f.* FROM crawl_failures f WHERE forum_key=? AND NOT EXISTS '
             '(SELECT 1 FROM archives a WHERE a.forum_key=f.forum_key AND a.tid=f.tid) AND NOT EXISTS '
-            '(SELECT 1 FROM rejected r WHERE r.forum_key=f.forum_key AND r.tid=f.tid) ORDER BY id', (config.forum_key,)):
+            '(SELECT 1 FROM rejected r WHERE r.forum_key=f.forum_key AND r.tid=f.tid)'+post_dead+' ORDER BY id', (config.forum_key,)):
             items.append(dict(kind='post',id=row['id'],title=row['title'],url=row['url'],reason=row['reason']))
     if version >= 4:
         for row in db.execute('SELECT a.*,m.data FROM archives a JOIN image_manifests m ON a.id=m.archive_id '
-                              'WHERE a.forum_key=? ORDER BY a.id',(config.forum_key,)):
+                              'WHERE a.forum_key=?'+image_dead+' ORDER BY a.id',(config.forum_key,)):
             manifest = json.loads(row['data'])
             if manifest['failures']:
                 items.append(dict(kind='images',id=row['id'],title=row['title'],url=manifest['referer'],
@@ -1760,6 +1923,7 @@ def retry_failed_posts(config, items):
                 result = repair_images(config,item['id'])
                 aggregate['repaired'] += result['repaired']
                 aggregate['failed'] += result['failed']
+                aggregate['unavailable'] = aggregate.get('unavailable',0)+result.get('unavailable',0)
             else:
                 store = Store(config)
                 try:
@@ -1780,6 +1944,9 @@ def retry_failed_posts(config, items):
                             title,data = extract_post(post,client,actual)
                             store.save(row['tid'],title,data)
                             aggregate['archived'] += 1
+                        except ThreadUnavailable as error:
+                            store.mark_unavailable(row['tid'],error)
+                            aggregate['unavailable'] = aggregate.get('unavailable',0)+1
                         except InsufficientImages as error:
                             store.reject(row['tid'],error)
                             aggregate['rejected'] += 1
@@ -1917,9 +2084,10 @@ def make_web_server(config: Config):
             if not self.authenticated():
                 return
             repair_match = re.fullmatch(re.escape(prefix)+r'/api/post/(\d+)/retry-images',self.path)
+            legacy_match = re.fullmatch(re.escape(prefix)+r'/api/post/(\d+)/rescan-images',self.path)
             failed_match = re.fullmatch(re.escape(prefix)+r'/api/failures/post/(\d+)/retry',self.path)
             retry_all = self.path == prefix+'/api/failures/retry-all'
-            if self.path != prefix+'/api/crawl' and not repair_match and not failed_match and not retry_all:
+            if self.path != prefix+'/api/crawl' and not repair_match and not failed_match and not retry_all and not legacy_match:
                 return self.send_data(b'Not found', 'text/plain', 404)
             origin = self.headers.get('Origin')
             try:
@@ -1956,16 +2124,25 @@ def make_web_server(config: Config):
                     if not items:
                         return self.send_data(b'No pending failures', 'text/plain',409)
                     manual.start(items=items)
-                elif repair_match:
-                    archive_id = int(repair_match[1])
+                elif repair_match or legacy_match:
+                    post_match = repair_match or legacy_match
+                    archive_id = int(post_match[1])
                     with readonly_db(config) as db:
                         row = db.execute('SELECT * FROM archives WHERE id=? AND forum_key=?', (archive_id,config.forum_key)).fetchone()
                         manifest = stored_manifest(db,archive_id) if row else None
+                        dead = unavailable_thread(db,config.forum_key,row['tid']) if row else False
                     if not row or not (config.output_dir/row['filename']).is_file():
                         return self.send_data(b'Archive not found', 'text/plain',404)
-                    if not manifest or not manifest['failures']:
-                        return self.send_data(b'No recorded failed images', 'text/plain',409)
-                    manual.start(archive_id)
+                    if dead:
+                        return self.send_data('原帖已失效，不再重试。'.encode(),'text/plain; charset=utf-8',410)
+                    if legacy_match:
+                        if manifest is not None:
+                            return self.send_data(b'Image manifest already exists', 'text/plain',409)
+                        manual.start(legacy_id=archive_id)
+                    else:
+                        if not manifest or not manifest['failures']:
+                            return self.send_data(b'No recorded failed images', 'text/plain',409)
+                        manual.start(archive_id)
                 else:
                     manual.start()
             except ArchiveError:
@@ -1973,7 +2150,7 @@ def make_web_server(config: Config):
             except (OSError, RuntimeError, sqlite3.Error):
                 LOG.exception('manual_crawl_start_failed')
                 return self.send_data(b'Unable to start crawl', 'text/plain', 503)
-            return self.send_data(b'', 'text/plain', 303, {'Location': prefix+'/post/'+repair_match[1] if repair_match else prefix+'/'})
+            return self.send_data(b'', 'text/plain', 303, {'Location': prefix+'/post/'+(repair_match or legacy_match)[1] if repair_match or legacy_match else prefix+'/'})
 
         def do_HEAD(self):
             self.do_GET()
@@ -2037,7 +2214,8 @@ def make_web_server(config: Config):
                                 rejected=rejected_count(db),
                                 pending=db.execute('SELECT count(*) FROM pending').fetchone()[0],
                                 last_run=json.loads(latest[0]) if latest else None,
-                                failure_posts=len(failure_items(db,config)))]
+                                failure_posts=len(failure_items(db,config)),
+                                unavailable=db.execute('SELECT count(*) FROM unavailable_threads').fetchone()[0] if db.execute('PRAGMA user_version').fetchone()[0]>=6 else 0)]
                     result = json.dumps(dict(cached_state[1], current_run=read_progress(config),disk=disks.snapshot())).encode()
                 return self.send_data(result, 'application/json')
             if path == '/':
@@ -2072,6 +2250,7 @@ def make_web_server(config: Config):
                 with readonly_db(config) as db:
                     row = db.execute('SELECT * FROM archives WHERE id=?', (int(match[1]),)).fetchone()
                     manifest = stored_manifest(db,int(match[1])) if row else None
+                    dead = unavailable_thread(db,row['forum_key'],row['tid']) if row else False
                 if row:
                     filename = row['filename']
                     file = config.output_dir / filename
@@ -2085,11 +2264,21 @@ def make_web_server(config: Config):
                         content = '<p><a href="'+prefix+'/">返回列表</a></p><h1>'+html.escape(row['title'])+'</h1>'
                         source = original_post_url(config,row,manifest)
                         content += '<p><a rel="noreferrer" target="_blank" href="'+html.escape(source,quote=True)+'">原帖</a></p>'
-                        if manifest is None:
-                            content += '<p>此旧存档未记录失败图片清单，无法增量重试。</p>'
+                        if dead:
+                            content += '<p>原帖已失效，不再重试。已有存档继续保留。</p>'
+                        elif manifest is None:
+                            content += ('<p>此旧存档尚未建立图片清单。</p>'
+                                '<form method="post" action="'+prefix+'/api/post/'+str(row['id'])+'/rescan-images">'
+                                '<input type="hidden" name="csrf" value="'+csrf_token+'">'
+                                '<button id="crawl-button" type="submit"'+(' disabled' if state['running'] else '')+'>重扫原帖并补图</button></form>'
+                                '<p class="muted">首次会下载候选图片比对；保留原正文和已有图片，新增图片追加到末尾。</p>'
+                                '<p id="crawl-status" class="muted" role="status">'+html.escape(state['message'])+'</p>')
                         else:
                             failed = len(manifest['failures'])
-                            content += '<p>原帖 '+str(failed)+'/'+str(manifest['total'])+' 张图片下载失败</p>'
+                            if manifest.get('legacy'):
+                                content += '<p>重扫候选图片 '+str(failed)+'/'+str(manifest['total'])+' 尚未完成</p>'
+                            else:
+                                content += '<p>原帖 '+str(failed)+'/'+str(manifest['total'])+' 张图片下载失败</p>'
                             if failed:
                                 content += ('<form method="post" action="'+prefix+'/api/post/'+str(row['id'])+'/retry-images">'
                                     '<input type="hidden" name="csrf" value="'+csrf_token+'">'

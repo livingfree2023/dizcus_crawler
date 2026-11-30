@@ -79,3 +79,9 @@ POST /api/post/{archive_id}/retry-images补齐失败图片；POST /api/failures/
 /post/id提供原帖链接、失败计数、操作表单及sandbox iframe；?raw=1流式显示正文，?download=1下载原始完整HTML。旧PM误提取仅对阅读时的首部meta文本过滤，下载及磁盘原件字节不变。新提取跳过PM作者链接。补图有效摘要/崩溃协议见DATABASE。
 
 DiskStats仅后台遍历output和数据库父目录，每分钟更新内存快照；用inode去重硬链接及重叠根目录，忽略symlink，以st_blocks统计实际分配字节，错误标记不完整。页面和诊断不阻塞目录扫描、不访问外部服务。失败弹窗展示未解决帖级问题，独立于单次运行failed统计。
+
+## 旧档重扫和失效终态
+
+鉴权POST /api/post/id/rescan-images只允许无清单旧档，沿用CSRF/Origin/flock；bootstrap_legacy_images只提取当前首楼候选URL，共用广告/附件过滤。先以journal发布legacy清单与旧图hash、补图区，再复用repair_images比对内容；旧文不重写，新图集中追加。清单已有则409，失效终态410，移走文件404。
+
+ThreadUnavailable为ArchiveError子类，显式非首楼响应在抓取/单帖重试/旧档扫描中转为持久终态，不进入失败统计或重试队列。只读诊断增加unavailable计数。数据库契约见DATABASE。

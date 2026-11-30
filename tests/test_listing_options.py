@@ -124,7 +124,7 @@ class ListingOptionsTests(unittest.TestCase):
                 recovered.recover()
             self.assertEqual(recovered.db.execute('SELECT published_at FROM archive_dates').fetchone()[0],
                              '2023-08-09 10:11')
-            self.assertEqual(recovered.db.execute('PRAGMA user_version').fetchone()[0], 5)
+            self.assertEqual(recovered.db.execute('PRAGMA user_version').fetchone()[0], 6)
             for statement in ('UPDATE archive_dates SET published_at="2026-11-03"', 'DELETE FROM archive_dates'):
                 with self.assertRaises(sqlite3.IntegrityError):
                     with recovered.db: recovered.db.execute(statement)
@@ -244,7 +244,7 @@ class ListingOptionsTests(unittest.TestCase):
                         self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], version)
                     migrated = archive.Store(self.config)
                     try:
-                        self.assertEqual(migrated.db.execute('PRAGMA user_version').fetchone()[0], 5)
+                        self.assertEqual(migrated.db.execute('PRAGMA user_version').fetchone()[0], 6)
                         self.assertEqual(migrated.db.execute('SELECT count(*) FROM archive_dates').fetchone()[0], 0)
                         self.assertEqual(migrated.known('1')['title'], 'Neutral legacy article')
                     finally:

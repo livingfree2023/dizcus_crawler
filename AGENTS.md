@@ -17,5 +17,6 @@
 
 - 列表日期与分页：`specs/2026-11-03-list-publication/`（旧时间未知不回填）。
 - Web手动抓取：`specs/2026-11-03-manual-crawl/`。
-- 增量补图、失败队列与磁盘统计：`specs/2026-11-03-image-repair/`（当前特性，扩展见EXTENSION.md）。
+- 增量补图、失败队列与磁盘统计：`specs/2026-11-03-image-repair/`（扩展见EXTENSION.md）。
 - 既有VPS更新与数据库迁移SOP：`.skills/deploy/SKILL.md`（仅用户授权后应用）。
+- 旧档重扫及首楼失效永久跳过：`specs/2026-11-29-legacy-rescan/`（当前特性）。

@@ -8,7 +8,7 @@
 - schema v2 引入 `rejected`，保存 forum_key、tid、available_images、min_images、reason、rejected_at；不保存被跳过帖子的正文或图片。旧库在下次抓取持锁后事务升级，原成功记录、待完成记录和身份原样保留。
 - 标题不能充当唯一键；同名帖子可能不同，已归档帖标题也可能在源站变更。
 
-schema v3 引入 `archive_dates` 侧表，以 forum_key+tid 关联成功记录，保存规范化的原始发帖时间。日期与成功记录同事务提交且禁止更新/删除；已准备的 HTML 元数据可用于崩溃恢复。旧记录不回填，不改写原 HTML。只读服务兼容旧库。当前schema v5：v4加入image_manifests（首次及当前失败清单）、image_versions（只追加的有效文件摘要）、image_jobs（待发布补图恢复记录）；v5加入crawl_failures可重试队列。旧库在持锁写任务中事务迁移，不重抓或回填旧内容。
+schema v3 引入 `archive_dates` 侧表，以 forum_key+tid 关联成功记录，保存规范化的原始发帖时间。日期与成功记录同事务提交且禁止更新/删除；已准备的 HTML 元数据可用于崩溃恢复。旧记录不回填，不改写原 HTML。只读服务兼容旧库。当前schema v6：v4加入image_manifests（首次及当前失败清单）、image_versions（只追加的有效文件摘要）、image_jobs（待发布补图恢复记录）；v5加入crawl_failures可重试队列，v6加入不可变unavailable_threads（forum_key、tid、reason、marked_at），表示用户指定的首楼失效终态。旧库在持锁写任务中事务迁移，不重抓或回填旧内容。
 
 ## 不可更新规则
 
@@ -46,4 +46,10 @@ marker内容是随机identity和格式version，不含帖子列表、下载进�
 
 补图持有crawl_lock，验证有效摘要后只请求清单失败URL，替换对应占位；生成完整临时HTML并fsync，先提交image_jobs，再原子replace原文件，最后同事务追加image_versions、更新清单及删除job。恢复校验旧/新摘要完成本地发布，不联网。目标移走时清理待发布记录且不重建；replace后已移走则保留新版本摘要。--check使用有效摘要并统计未恢复job。文件名、原始标题、日期和去重终态不变。
 
-crawl_failures以forum_key+tid去重保存title/url/reason/time。仅已确认精华身份的帖子抓取失败入队，板块错误/未证实精华不允许绕过筛选重试；成功存档或转rejected同事务移除。缺图项从image_manifests派生，已修复自动消失。无清单旧档不猜测失败数。批量点击时获取队列快照，以同一跨进程锁串行处理，不更新首次成功的正文。
+crawl_failures以forum_key+tid去重保存title/url/reason/time。仅已确认精华身份的帖子抓取失败入队，板块错误/未证实精华不允许绕过筛选重试；成功存档或转rejected同事务移除。缺图项从image_manifests派生，已修复自动消失。无清单旧档不猜测失败数；用户可明确触发重扫候选图比对建立legacy清单，见下节。批量点击时获取队列快照，以同一跨进程锁串行处理，不更新首次成功的正文。
+
+## 旧档初始化与首楼失效
+
+旧档重扫在验证本地有效摘要后读取当前原帖首楼及附件URL，采用共享image_candidates过滤规则。旧HTML中的嵌入图片按SHA256建立known_hashes；以现有journal发布补图区占位和legacy清单后才下载候选。命中已有hash时移除占位，不插入图片；新增图仅补图区追加。当前原帖的正文、标题和日期不写回旧档。候选URL总数不是首次缺图总数；无法区分源站后续新增图。后续仅请求清单未完成项。
+
+ThreadUnavailable保留确切错误文本Server returned a reply instead of the first floor，来自显式非首楼楼层证据。普通抓取、失败重试、旧档重扫均持久标记unavailable_threads并移除crawl_failures，不计failed；后续扫描在请求正文前跳过，Web手动入口410且不发源站请求，缺图项从队列隐藏。允许与旧成功存档共存以保留阅读，不允许新archives/pending插入。v5旧失败队列中reason完全匹配者在v6事务迁移中转为该终态；其他网络/权限错误不套用此规则。
