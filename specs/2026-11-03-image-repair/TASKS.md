@@ -14,4 +14,4 @@
 
 2026-11-29续作完成：schema5、新清单补图、PM过滤及原帖链接、失败队列/批量操作、磁盘后台统计均完成。Python3.14全138项通过（46.104秒），Python3.12专项13项通过（5.867秒），中性浏览器已验证队列2→0及补图1。不访问真实论坛，部署VPS前先备份；升级需git pull并重启Web，无需install。旧档不能补图，旧日志不能还原失败清单。临时预览已停止并清理。无未决设计问题。
 
-- [-] 用户追加授权更新VPS /opt/discuz-archive。已确认工作区干净，无抓取运行。下一步备份、pull、持锁迁移、重启Web及只读验证。
+- [x] 用户追加授权更新VPS /opt/discuz-archive：已备份旧脚本/HEAD、SQLite一致性副本及身份标记，pull并以服务账号持锁迁移v3→v5、重启Web。510 archives、209 rejected、0 pending保持不变。TLS/SNI及Basic：首页/失败API/磁盘API/脚本/原帖包装页200，未认证401；磁盘统计无错误，Web/timer active。未触发实际抓取。
