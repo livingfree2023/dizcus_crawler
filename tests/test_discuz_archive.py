@@ -419,7 +419,11 @@ class CrawlHTTPTests(unittest.TestCase):
     def test_login_page_is_not_mistaken_for_successful_thread(self):
         state = FixtureState(login_only=True, pages={"19:1": ["101"]})
         with fixture_server(state) as base:
-            self.cli(self.write_config(base, fids=[19]), expected=1)
+            path=self.write_config(base, fids=[19])
+            self.cli(path)
+            state.login_only=False
+            self.cli(path)
+        self.assertEqual(state.counts["thread:101"],1)
         self.assertEqual(self.records(), [])
         self.assertEqual(list((self.root / "output").glob("*.html")), [])
 

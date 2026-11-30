@@ -84,4 +84,4 @@ DiskStats仅后台遍历output和数据库父目录，每分钟更新内存快�
 
 鉴权POST /api/post/id/rescan-images只允许无清单旧档，沿用CSRF/Origin/flock；bootstrap_legacy_images只提取当前首楼候选URL，共用广告/附件过滤。先以journal发布legacy清单与旧图hash、补图区，再复用repair_images比对内容；旧文不重写，新图集中追加。清单已有则409，失效终态410，移走文件404。
 
-ThreadUnavailable为ArchiveError子类，显式非首楼响应在抓取/单帖重试/旧档扫描中转为持久终态，不进入失败统计或重试队列。只读诊断增加unavailable计数。数据库契约见DATABASE。
+ThreadUnavailable为ArchiveError子类，显式非首楼响应和用户指定的无首楼确切错误在抓取/单帖重试/旧档扫描中转为持久终态，不进入失败统计或重试队列。只读诊断增加unavailable计数。数据库契约见DATABASE。

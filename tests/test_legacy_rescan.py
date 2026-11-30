@@ -112,13 +112,14 @@ class LegacyRescanTests(unittest.TestCase):
         state=f.FixtureState(fail_image=True,pages={'19:1':['101']})
         with f.fixture_server(state) as base:
             row,path,original=self.seed_legacy(base)
-            state.login_only=True
-            with self.assertRaises(a.ArchiveError):self.bootstrap(row)
-            self.assertEqual(path.read_bytes(),original);self.assertIsNone(self.manifest(row))
-            state.login_only=False
             thread=state.thread
             with patch.object(state,'thread',side_effect=lambda tid:re.sub(r'<img\b[^>]*>','',thread(tid))):
                 with self.assertRaises(a.ArchiveError):self.bootstrap(row)
+            self.assertEqual(path.read_bytes(),original);self.assertIsNone(self.manifest(row))
+            state.login_only=True
+            result=self.bootstrap(row)
+            self.assertEqual(result['failed'],0)
+            self.assertEqual(result['unavailable'],1)
             self.assertEqual(path.read_bytes(),original);self.assertIsNone(self.manifest(row))
 
     def test_missing_or_modified_file_never_scans_or_recreates(self):

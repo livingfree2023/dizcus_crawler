@@ -128,7 +128,7 @@ class ThresholdHTTPTests(unittest.TestCase):
         return path
 
     def rows(self, table):
-        self.assertIn(table, {'rejected', 'pending'})
+        self.assertIn(table, {'rejected', 'pending', 'unavailable_threads'})
         with closing(sqlite3.connect(self.root / 'data/archive.sqlite3')) as database:
             database.row_factory = sqlite3.Row
             return database.execute(f'SELECT * FROM {table} ORDER BY tid').fetchall()
@@ -294,7 +294,7 @@ class ThresholdHTTPTests(unittest.TestCase):
         self.assertEqual(self.rows('rejected'), [])
         self.assert_no_content_files()
 
-    def test_unknown_template_is_not_a_false_permanent_rejection(self):
+    def test_unknown_template_without_main_is_unavailable_not_image_rejection(self):
         class UnknownTemplate(ThresholdState):
             def thread(self, tid):
                 return '<!doctype html><html><body><h1>Neutral custom template</h1><p>No main floor marker.</p></body></html>'
@@ -302,10 +302,11 @@ class ThresholdHTTPTests(unittest.TestCase):
         state = UnknownTemplate(pages={'19:1': ['101']})
         with fixture.fixture_server(state) as base:
             path = self.write_config(base, 1)
-            self.cli(path, expected=1)
-            self.cli(path, expected=1)
-        self.assertEqual(state.counts['thread:101'], 2)
+            self.cli(path)
+            self.cli(path)
+        self.assertEqual(state.counts['thread:101'], 1)
         self.assertEqual(self.rows('rejected'), [])
+        self.assertEqual(len(self.rows('unavailable_threads')),1)
         self.assert_no_content_files()
 
     def test_already_archived_posts_are_not_retroactively_rejected(self):

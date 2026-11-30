@@ -53,3 +53,5 @@ crawl_failures以forum_key+tid去重保存title/url/reason/time。仅已确认�
 旧档重扫在验证本地有效摘要后读取当前原帖首楼及附件URL，采用共享image_candidates过滤规则。旧HTML中的嵌入图片按SHA256建立known_hashes；以现有journal发布补图区占位和legacy清单后才下载候选。命中已有hash时移除占位，不插入图片；新增图仅补图区追加。当前原帖的正文、标题和日期不写回旧档。候选URL总数不是首次缺图总数；无法区分源站后续新增图。后续仅请求清单未完成项。
 
 ThreadUnavailable保留确切错误文本Server returned a reply instead of the first floor，来自显式非首楼楼层证据。普通抓取、失败重试、旧档重扫均持久标记unavailable_threads并移除crawl_failures，不计failed；后续扫描在请求正文前跳过，Web手动入口410且不发源站请求，缺图项从队列隐藏。允许与旧成功存档共存以保留阅读，不允许新archives/pending插入。v5旧失败队列中reason完全匹配者在v6事务迁移中转为该终态；其他网络/权限错误不套用此规则。
+
+1.8.1按用户要求扩展不可用终态：No main post found; unsupported template, login, or access restriction（确切全文）与显式非首楼响应同样处理。旧档扫描未找到首楼统一使用该原因；启动Store事务将旧队列中两种原因的精确匹配项转为终态，不匹配其他错误后缀或网络失败。schema仍为6。

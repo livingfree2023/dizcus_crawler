@@ -19,6 +19,11 @@ class ReplyState(f.FixtureState):
         return text.replace('<strong>1#</strong>','<strong>2#</strong>') if self.wrong_floor else text
 
 
+class MissingMainState(f.FixtureState):
+    def thread(self,tid):
+        return re.sub(r'id="postmessage_\d+"','id="missing_body"',super().thread(tid))
+
+
 class UnavailableTests(unittest.TestCase):
     setUp=legacy.LegacyRescanTests.setUp
     seed_legacy=legacy.LegacyRescanTests.seed_legacy
@@ -45,6 +50,20 @@ class UnavailableTests(unittest.TestCase):
                     with self.assertRaises(sqlite3.IntegrityError):
                         with store.db:store.db.execute(sql)
             finally:store.close()
+
+    def test_missing_main_is_terminal_with_zero_threshold(self):
+        state=MissingMainState(pages={'19:1':['101']})
+        with f.fixture_server(state) as base:
+            self.config=replace(self.config,url=base+'index.php',min_images=0)
+            result=a.crawl(self.config)
+            self.assertEqual(result['failed'],0)
+            self.assertEqual(result['unavailable'],1)
+            before=state.counts['thread:101']
+            self.assertEqual(a.crawl(self.config)['failed'],0)
+            self.assertEqual(state.counts['thread:101'],before)
+            with a.readonly_db(self.config) as db:
+                self.assertTrue(a.unavailable_thread(db,self.config.forum_key,'101'))
+                self.assertEqual(a.failure_items(db,self.config),[])
 
     def test_legacy_unavailable_keeps_file_and_disables_manual_network_attempt(self):
         state=ReplyState(fail_image=True,pages={'19:1':['101']})
@@ -75,6 +94,10 @@ class UnavailableTests(unittest.TestCase):
                 'Server returned a reply instead of the first floor')
             store.record_failure('102','Neutral temporary','https://forum.example.org/viewthread.php?tid=102',
                 'Network request failed or timed out')
+            store.record_failure('103','Neutral no main','https://forum.example.org/viewthread.php?tid=103',
+                'No main post found; unsupported template, login, or access restriction')
+            store.record_failure('104','Neutral near match','https://forum.example.org/viewthread.php?tid=104',
+                'No main post found; unsupported template, login, or access restriction: extra')
         finally:store.close()
         with closing(sqlite3.connect(self.config.db_path)) as db:
             db.execute('DROP TABLE unavailable_threads')
@@ -84,7 +107,9 @@ class UnavailableTests(unittest.TestCase):
             self.assertEqual(store.db.execute('PRAGMA user_version').fetchone()[0],6)
             self.assertTrue(store.unavailable('101'))
             self.assertFalse(store.unavailable('102'))
-            self.assertEqual([item['title'] for item in a.failure_items(store.db,self.config)],['Neutral temporary'])
+            self.assertTrue(store.unavailable('103'))
+            self.assertFalse(store.unavailable('104'))
+            self.assertEqual([item['title'] for item in a.failure_items(store.db,self.config)],['Neutral temporary','Neutral near match'])
         finally:store.close()
 
     def test_targeted_retry_floor_response_is_removed_not_failed(self):

@@ -38,7 +38,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit, quo
 from urllib.request import Request, build_opener, HTTPCookieProcessor, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 
-VERSION = '1.8.0'
+VERSION = '1.8.1'
 LOG = logging.getLogger('discuz-archive')
 TRACE = secrets.token_hex(6)
 VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
@@ -910,7 +910,7 @@ def extract_post(root: Node, client: Client, page: str):
                 r'请先登录|需要登录|无权阅读|无权访问|没有权限|阅读权限不足|permission denied|access denied|login required',
                 root.text(), re.I):
             raise InsufficientImages(0, client.config.min_images, 'access_restricted')
-        raise ArchiveError('No main post found; unsupported template, login, or access restriction')
+        raise ThreadUnavailable('No main post found; unsupported template, login, or access restriction')
     body = bodies[0]
     pid = body.attrs['id'].split('_')[-1]
     ancestors = list(body.ancestors())
@@ -1088,8 +1088,10 @@ CREATE TRIGGER IF NOT EXISTS unavailable_excludes_pending BEFORE INSERT ON pendi
  BEGIN SELECT RAISE(ABORT,'thread is permanently unavailable'); END;
 INSERT OR IGNORE INTO unavailable_threads(forum_key,tid,reason,marked_at)
  SELECT forum_key,tid,reason,updated_at FROM crawl_failures
- WHERE reason='Server returned a reply instead of the first floor';
-DELETE FROM crawl_failures WHERE reason='Server returned a reply instead of the first floor';
+ WHERE reason IN ('Server returned a reply instead of the first floor',
+ 'No main post found; unsupported template, login, or access restriction');
+DELETE FROM crawl_failures WHERE reason IN ('Server returned a reply instead of the first floor',
+ 'No main post found; unsupported template, login, or access restriction');
 PRAGMA user_version=6;
 '''
 
@@ -1369,7 +1371,7 @@ class Store:
 def legacy_candidates(root, config, page):
     body = next((n for n in root.walk() if re.fullmatch(r'postmessage_\d+',n.attrs.get('id',''))),None)
     if body is None:
-        raise ArchiveError('No accessible main post for legacy image scan')
+        raise ThreadUnavailable('No main post found; unsupported template, login, or access restriction')
     pid = body.attrs['id'].split('_')[-1]
     container = next((n for n in body.ancestors() if n.attrs.get('id') in {'post_'+pid,'pid'+pid}),body)
     scope = [body]
