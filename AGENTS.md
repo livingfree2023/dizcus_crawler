@@ -26,3 +26,5 @@
 - 多站/首次初始化交互原型：`specs/2026-11-29-multisite-prototype/`（已确认原型，入口`docs/prototype/multisite.html`）。
 
 - 当前2.0完整开发：`specs/2026-11-30-multisite/`；单脚本管理模式无[forum]，每站独立状态，fresh部署SOP见`.skills/deploy/SKILL.md`。
+
+- 首次初始化令牌表单：`specs/2026-11-30-setup-token-form/`（2.0.1，只更新服务，保留数据）。

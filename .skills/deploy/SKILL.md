@@ -18,5 +18,5 @@
 1. 全量与目标Python测试通过，push；只读确认目标工作区、服务/锁、路径和文件系统。保留现有私有监听/端口/base_path/HTTPS Cookie配置，不修改Tunnel/Caddy。
 2. 停Web、timer、crawler，确认无运行锁。创建root0700私有备份目录，保存HEAD/脚本/配置/unit；静止SQLite再用backup生成0600一致性备份。旧output和data在同文件系统时移动到备份目录以保留全部旧HTML和身份文件；不在活动目录复用。
 3. 生成无[forum]/token_file的干净配置，新建服务账号所有的output/data。以系统Python安装两个常驻服务，移除旧timer；systemd-analyze校验与权限检查必须通过。
-4. 确认Web/scheduler active、timer不再启用、管理库sites/admin/queues均0、初始化token0600且服务用户可读。检查公网初始化提示、无token不展示表单、有效token的初始化表单/资源200、业务API401。不得替用户创建生产管理员；从服务器终端交给用户初始化链接。
+4. 确认Web/scheduler active、timer不再启用、管理库sites/admin/queues均0、初始化token0600且服务用户可读。检查公网初始化表单含Setup Token输入框、不回显真实token、资源200及业务API401。不得替用户创建生产管理员；用户从服务器终端获取token并在网页填写。
 5. 记录备份路径在私有会话交付中，公共文档不含主机/域名/凭据。后续配置由用户在网页添加；无站点时不触发真实抓取。

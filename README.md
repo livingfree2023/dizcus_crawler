@@ -15,7 +15,7 @@ cp config.example.toml config.toml
 python3 discuz_archive.py --config config.toml --serve
 ```
 
-访问配置的地址。第一次需要使用初始化链接，防止公开实例被他人抢先注册：在服务器终端读取启动信息所示的 `setup-token.txt`，访问 `http://127.0.0.1:8080/setup?token=该文件内容`，自行设置用户名和密码。创建成功后链接自动失效。不要分享链接或输入真实凭据到演示原型。
+访问配置的地址，首次进入会显示初始化表单。在服务器终端读取启动信息所示的 `setup-token.txt`，将内容粘贴到网页的 **Setup Token** 输入框，再自行设置用户名和密码。令牌验证成功后完成初始化，令牌自动失效。无需拼接网址；不要分享令牌或输入真实凭据到演示原型。
 
 进入首页「设置 → 网站管理」添加论坛主页或精华板块 URL。Cookie 使用浏览器请求头里的 `Cookie` 字符串（例如 `name=value; other=value`），不包含 `Cookie:` 前缀；不需要登录的网站可留空。每站独立保存，编辑时不会回显旧值；留空保留，勾选清除可移除。
 

@@ -73,7 +73,7 @@ class HubHTTPTests(unittest.TestCase):
 
     def setup(self, server):
         token = server.hub.token_path.read_text()
-        status, headers, body = self.request(server, '/setup?'+urlencode({'token':token}))
+        status, headers, body = self.request(server, '/setup')
         self.assertEqual(status, 200)
         self.remember(headers)
         self.csrf = re.search(rb'data-csrf="([^"]+)"', body)[1].decode()
@@ -108,14 +108,27 @@ class HubHTTPTests(unittest.TestCase):
             status, headers, body = self.request(server, '/')
             self.assertEqual(status, 200)
             self.assertNotIn(token.encode(), body)
-            self.assertNotIn(b'<form id="setupForm">', body)
-            self.assertIn('一次性初始化链接'.encode(), body)
+            self.assertIn(b'<form id="setupForm">', body)
+            self.assertIn(b'id="setupToken" type="password"', body)
+            self.assertNotIn(b'data-setup-token', body)
+            self.assertIn('setup-token.txt'.encode(), body)
             self.assertIn('HttpOnly', headers['Set-Cookie'])
             self.assertIn('SameSite=Strict', headers['Set-Cookie'])
             self.assertIn('Path=/archive/', headers['Set-Cookie'])
             status, _, wrong = self.request(server, '/setup?token=wrong')
             self.assertEqual(status, 200)
-            self.assertNotIn(b'<form id="setupForm">', wrong)
+            self.assertIn(b'<form id="setupForm">', wrong)
+            self.assertNotIn(b'value="wrong"', wrong)
+            self.remember(headers)
+            self.csrf = re.search(rb'data-csrf="([^"]+)"', body)[1].decode()
+            for invalid in ('', 'wrong'):
+                status, _, response = self.post(server, '/api/setup',dict(token=invalid,username='neutral-admin',password=self.password,confirm=self.password))
+                self.assertEqual(status,400,response)
+                self.assertFalse(server.hub.initialized())
+                self.assertTrue(server.hub.token_path.exists())
+            status, _, query_page = self.request(server, '/setup?'+urlencode({'token':token}))
+            self.assertEqual(status,200)
+            self.assertNotIn(token.encode(),query_page)
             self.assertEqual(self.request(server, '/api/sites', cookie='')[0], 401)
             self.setup(server)
             self.assertFalse(server.hub.token_path.exists())
@@ -125,6 +138,27 @@ class HubHTTPTests(unittest.TestCase):
             status, headers, _ = self.request(server, '/setup?token='+token)
             self.assertEqual(status, 303)
             self.assertEqual(headers['Location'], '/archive/')
+
+    def test_domain_root_setup_form_and_authenticated_routes(self):
+        self.prefix = ''
+        self.config.web_base_path = ''
+        with running_hub(self.config) as server:
+            status, headers, body = self.request(server, '/')
+            self.assertEqual(status, 200)
+            self.assertIn(b'id="setupToken"', body)
+            self.assertIn(b'href="/hub.css"', body)
+            self.assertIn(b'src="/hub.js"', body)
+            self.assertIn('Path=/', headers['Set-Cookie'])
+            self.setup(server)
+            status, _, body = self.request(server, '/')
+            self.assertEqual(status, 200)
+            self.assertIn(b'data-mode="home"', body)
+            self.assertNotIn(b'/dizcus_crawler', body)
+            self.assertEqual(self.request(server, '/api/sites')[0], 200)
+            self.assertEqual(self.request(server, '/hub.css')[0], 200)
+            status, _, body = self.request(server, '/manifest.webmanifest')
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)['start_url'], '/')
 
     def test_csrf_origin_auth_and_bounded_json_required_for_management(self):
         with running_hub(self.config) as server:

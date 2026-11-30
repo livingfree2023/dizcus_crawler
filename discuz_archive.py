@@ -40,7 +40,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit, quo
 from urllib.request import Request, build_opener, HTTPCookieProcessor, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 
-VERSION = '2.0.0'
+VERSION = '2.0.1'
 LOG = logging.getLogger('discuz-archive')
 TRACE = secrets.token_hex(6)
 VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
@@ -2654,7 +2654,7 @@ def serve(config: Config):
     LOG.info('reader_started port=%d', server.server_port)
     print(f'Reader: http://{config.web_host}:{server.server_port}', flush=True)
     if config.managed and not server.hub.initialized():
-        print('Initialization token file: '+str(server.hub.token_path)+' (private; append token to /setup?token=)',flush=True)
+        print('Initialization token file: '+str(server.hub.token_path)+' (private; enter it in the Web initialization form)',flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -2818,13 +2818,13 @@ class Hub:
         return raw,self.session(raw)
 
     def create_admin(self,token,username,password,confirm):
-        if not self.setup_valid(token):raise ArchiveError('初始化链接无效或已使用')
+        if not self.setup_valid(token):raise ArchiveError('Setup Token 无效或已使用')
         username=self.validate_account(username,password,confirm)
         encoded=password_hash(password)
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             if db.execute('SELECT 1 FROM admin').fetchone() or not self.setup_valid(token):
-                raise ArchiveError('初始化链接无效或已使用')
+                raise ArchiveError('Setup Token 无效或已使用')
             db.execute('INSERT INTO admin VALUES(1,?,?)',(username,encoded))
             db.execute('DELETE FROM sessions')
         self.token_path.unlink(missing_ok=True)
@@ -3111,7 +3111,7 @@ HUB_STYLE = r'''
 button:disabled{cursor:default;opacity:.5}a.post-title:hover{text-decoration:underline}.stats .number{font-variant-numeric:tabular-nums}.site-actions{flex-wrap:wrap}.site-next{overflow-wrap:anywhere}.failure-link{white-space:normal;overflow-wrap:anywhere}.stats .number .small{font-weight:400}.dialog-content .table-wrap td{white-space:normal}.dialog-content .table-wrap{margin-top:16px}#runStatus{min-height:20px}.post-title{overflow-wrap:anywhere}@media(max-width:700px){.toolbar>.row{flex-wrap:wrap}.toolbar input{min-width:130px}#runStatus{line-height:1.7}}'''
 
 HUB_BODY = r'''
-<section id="setup" class="auth"><div class="auth-box"><div class="brand"><span class="mark">▤</span>存档</div><div class="auth-card"><span class="tag">首次使用</span><h1 style="margin-top:15px">创建你的管理员账户</h1><p class="muted">设置登录凭据，开始管理你的论坛存档。</p><form id="setupForm"><div class="field"><label for="setupUser">用户名</label><input id="setupUser" autocomplete="username" placeholder="设置用户名" minlength="3" maxlength="40" required></div><div class="field"><label for="setupPass">密码</label><input id="setupPass" type="password" autocomplete="new-password" minlength="12" placeholder="至少 12 个字符" required></div><div class="field"><label for="setupConfirm">确认密码</label><input id="setupConfirm" type="password" autocomplete="new-password" required placeholder="再次输入密码"></div><div id="setupError" class="error" aria-live="polite"></div><button class="primary full">创建账户并进入</button></form><p class="help" style="margin-top:16px">管理员创建完成后，此初始化入口将关闭。</p></div><p class="auth-foot">通过服务器提供的一次性初始化链接进入此页面。</p></div></section>
+<section id="setup" class="auth"><div class="auth-box"><div class="brand"><span class="mark">▤</span>存档</div><div class="auth-card"><span class="tag">首次使用</span><h1 style="margin-top:15px">创建你的管理员账户</h1><p class="muted">设置登录凭据，开始管理你的论坛存档。</p><form id="setupForm"><div class="field"><label for="setupToken">Setup Token</label><input id="setupToken" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="粘贴服务器上的一次性令牌" required><p class="help">从服务器的 setup-token.txt 文件获取。</p></div><div class="field"><label for="setupUser">用户名</label><input id="setupUser" autocomplete="username" placeholder="设置用户名" minlength="3" maxlength="40" required></div><div class="field"><label for="setupPass">密码</label><input id="setupPass" type="password" autocomplete="new-password" minlength="12" placeholder="至少 12 个字符" required></div><div class="field"><label for="setupConfirm">确认密码</label><input id="setupConfirm" type="password" autocomplete="new-password" required placeholder="再次输入密码"></div><div id="setupError" class="error" aria-live="polite"></div><button class="primary full">创建账户并进入</button></form><p class="help" style="margin-top:16px">管理员创建完成后，此初始化入口将关闭。</p></div><p class="auth-foot">令牌仅用于首次初始化，创建账户后自动失效。</p></div></section>
 <section id="login" class="auth" hidden><div class="auth-box"><div class="brand"><span class="mark">▤</span>存档</div><div class="auth-card"><h1>欢迎回来</h1><p class="muted">登录以查看存档和管理网站。</p><form id="loginForm"><div class="field"><label for="loginUser">用户名</label><input id="loginUser" autocomplete="username" required placeholder="你的用户名"></div><div class="field"><label for="loginPass">密码</label><input id="loginPass" type="password" autocomplete="current-password" required placeholder="输入密码"></div><div id="loginError" class="error" aria-live="polite"></div><button class="primary full">登录</button></form></div></div></section>
 <main id="home" hidden><div class="shell"><header class="top row between"><div class="row"><div class="brand"><span class="mark">▤</span>存档</div></div><div class="row"><button id="openSettings">⚙ 设置</button><button class="quiet" id="logout">退出</button></div></header><section class="intro row between"><div><h1>你的存档</h1><p class="muted" style="margin:0">值得保存的内容，留在自己的空间里。</p></div><button class="primary" id="crawlAll">抓取全部</button></section><p id="runStatus" class="muted small" role="status"></p><p id="pageError" class="error" role="alert"></p><section class="stats"><div class="stat"><div class="muted small">已存档帖子</div><div class="number" id="archiveCount">—</div></div><div class="stat"><div class="muted small">磁盘占用</div><div class="number" id="diskCount">—</div></div><div class="stat"><div class="muted small">监控网站</div><div class="number" id="siteCount">—</div></div><div class="stat"><div class="muted small">待处理失败</div><button class="quiet number" style="padding:0;color:#a6782b" id="failed">— <span style="font-size:12px;font-weight:400">查看 →</span></button></div></section><div class="row between toolbar"><div class="row"><select id="filter" aria-label="筛选网站"><option value="">全部网站</option></select><input id="search" type="search" placeholder="搜索帖子标题" aria-label="搜索帖子标题"></div><div class="row"><span class="muted small">每页</span><select id="pageSize" aria-label="每页数量" style="min-width:70px"><option>20</option><option>50</option><option>100</option></select></div></div><div class="table-wrap"><table><thead><tr><th>帖子标题</th><th>来源网站</th><th><button class="quiet" id="sort" style="font-size:12px;padding:0">发帖时间 ↓</button></th><th>文件大小</th></tr></thead><tbody id="posts"></tbody></table></div><div class="row between pagination"><span class="muted small" id="shown"></span><div class="row"><button id="previousPage" disabled>上一页</button><span class="small" id="pageNumber">1 / 1</span><button id="nextPage" disabled>下一页</button></div></div><footer class="footer row between"><span>存档</span><button class="quiet small" id="openAbout">关于</button></footer></div></main>
 
@@ -3142,7 +3142,7 @@ HUB_JS = r''''use strict';
   }
   async function pending(button, work, errorId) {if(button?.disabled)return; if(button)button.disabled=true; if(errorId)$(errorId).textContent='';try {await work();}catch(error){if(errorId)$(errorId).textContent=message(error);else notify(message(error));}finally{if(button)button.disabled=false;}}
   function authForm(id,path,errorId,read) {$(id).addEventListener('submit',event=>{event.preventDefault();const button=$(id).querySelector('button[type=submit],button:not([type])');pending(button,async()=>{const data=read();if(data.confirm!==undefined&&data.password!==data.confirm)throw new Error('两次输入的密码不一致。');await api(path,data);$(id).reset();location.assign(prefix+'/');},errorId);});}
-  if(config.mode==='setup') {if(!$('setupForm'))return;authForm('setupForm','/api/setup','setupError',()=>({username:$('setupUser').value.trim(),password:$('setupPass').value,confirm:$('setupConfirm').value,token:config.setupToken||''}));return;}
+  if(config.mode==='setup') {if(!$('setupForm'))return;authForm('setupForm','/api/setup','setupError',()=>({username:$('setupUser').value.trim(),password:$('setupPass').value,confirm:$('setupConfirm').value,token:$('setupToken').value.trim()}));return;}
   if(config.mode==='login') {authForm('loginForm','/api/login','loginError',()=>({username:$('loginUser').value.trim(),password:$('loginPass').value}));return;}
   function schedule(site){if(site.plan==='daily')return '每天 '+site.daily_time;const minutes=Number(site.interval_minutes);return minutes%60===0?'每 '+minutes/60+' 小时':'每 '+minutes+' 分钟';}
   function renderSites(){
@@ -3192,7 +3192,7 @@ HUB_JS = r''''use strict';
 })();
 '''
 
-def hub_page(prefix, csrf, setup=False, login=False, setup_token=''):
+def hub_page(prefix, csrf, setup=False, login=False):
     """Authenticated management UI; all live data is supplied by JSON endpoints."""
     mode = 'setup' if setup else 'login' if login else 'home'
     body = HUB_BODY
@@ -3202,10 +3202,6 @@ def hub_page(prefix, csrf, setup=False, login=False, setup_token=''):
         else:
             old = '<section id="'+view+'" class="auth"'+(' hidden' if view == 'login' else '')+'>'
             body = body.replace(old, '<section id="'+view+'" class="auth"'+(' hidden' if view != mode else '')+'>')
-    if setup and not setup_token:
-        start = body.index('<form id="setupForm">')
-        end = body.index('</form>', start)+len('</form>')
-        body = body[:start]+'<div class="notice">请从服务器终端获取一次性初始化链接，然后使用该链接创建管理员账户。</div>'+body[end:]
     esc = lambda value: html.escape(str(value), quote=True)
     title = '首次初始化' if setup else '登录' if login else '你的存档'
     return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
@@ -3216,7 +3212,7 @@ def hub_page(prefix, csrf, setup=False, login=False, setup_token=''):
             '<link rel="icon" href="'+esc(prefix)+'/icon.svg">'
             '<script src="'+esc(prefix)+'/hub.js" defer></script></head>'
             '<body data-mode="'+mode+'" data-prefix="'+esc(prefix)+'" data-csrf="'+esc(csrf)+'"'
-            ' data-setup-token="'+esc(setup_token)+'">'+body+'</body></html>').encode('utf-8')
+            '>'+body+'</body></html>').encode('utf-8')
 
 def make_hub_server(config):
     from http.cookies import SimpleCookie
@@ -3271,9 +3267,7 @@ def make_hub_server(config):
             if path in {'/','/login','/setup'}:
                 ready=hub.initialized()
                 if not ready:
-                    token=parse_qs(parts.query).get('token',[''])[0]
-                    valid=path=='/setup' and hub.setup_valid(token)
-                    return self.send_data(hub_page(prefix,session['csrf'],setup=True,setup_token=token if valid else ''),extra=extra)
+                    return self.send_data(hub_page(prefix,session['csrf'],setup=True),extra=extra)
                 if path=='/setup':return self.send_data(b'','text/plain',303,dict(extra,Location=prefix+'/'))
                 return self.send_data(hub_page(prefix,session['csrf'],login=not self.authenticated()),extra=extra)
             if not self.authenticated():

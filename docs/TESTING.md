@@ -67,3 +67,5 @@ HTTP 测试需要绑定本地回环端口；受限环境需授权。没有 pip �
 2.0最终视觉核验修复：同源外链CSS需要页面CSP style-src self，增加真实HTTP响应头回归。浏览器计算样式确认body rgb(246,247,249)、dialog圆角16px、styleSheets=1，更新真实界面截图。修复后完整197项再次通过（65.808秒）。目标系统Python3.12服务账号新增核心/HTTP28项已通过（20.239秒）；私有备份后全新实例admin/sites/run_queue/HTML均0、Web与scheduler active、旧timer移除，公网初始化提示/私有表单/JS/CSS/PWA200，未认证业务API401。最终CSS补丁公网复核待记录。
 
 2.0最终目标复核：cf4935c部署后以服务账号跑HTTP9项通过（8.921秒），公网首页/JS/CSS均200并包含允许同源CSS的CSP，未认证业务API401；Web/scheduler均active，admin/sites/run_queue仍0、初始化token0600。未创建生产账户或新抓取，网络绑定及代理未改。
+
+2.0.1网页令牌与根路径：完整198项通过（66.923秒），Python3.12 HTTP10项通过（6.538秒）。覆盖公开表单但不泄露token、GET query不回显、空/错token拒绝且不创建账户/删除文件、正确POST初始化与单次性、根路径认证/资源/PWA。中性临时浏览器实测错误提示→正确token进入根首页，截图setup-token-form.jpg；未使用生产token或账户。

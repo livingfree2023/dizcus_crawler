@@ -10,7 +10,7 @@ Hub独立SQLite目录，管理员、哈希会话、站点与run_queue持久化�
 
 ## 鉴权
 
-首次生成0600 setup-token.txt；无有效token仅展示提示。token加匿名会话CSRF创建唯一admin，SQLite事务防重复；用完删除token。PBKDF2-HMAC-SHA256/600000轮/随机salt，密码12–1024字符。session仅存SHA256摘要，HttpOnly/SameSiteStrict/远程Secure，绝对12小时；匿名30分钟。登录peer与全局账户桶10次/15分钟，失败日志不含username或password。
+首次生成0600 setup-token.txt；未初始化时直接展示Setup Token输入表单，GET不回显或接收query中的token。POST token加匿名会话CSRF创建唯一admin，SQLite事务防重复；用完删除token。PBKDF2-HMAC-SHA256/600000轮/随机salt，密码12–1024字符。session仅存SHA256摘要，HttpOnly/SameSiteStrict/远程Secure，绝对12小时；匿名30分钟。登录peer与全局账户桶10次/15分钟，失败日志不含username或password。
 
 登录验证后在BEGIN IMMEDIATE重新核对账户hash+username并原子创建会话，避免旧密码在并发改密后重新获得会话。改密要求当前密码，同事务更新hash、撤销其他session、旋转当前CSRF。写接口必须会话/CSRF/Origin/Fetch-Site校验，JSON32KiB（Cookie16KiB）；旧站内表单1KiB。静态资源中性公开，业务API需登录。CSP拒绝iframe，界面外链JS/CSS，用户文本用textContent。
 
