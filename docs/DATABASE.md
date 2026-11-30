@@ -63,3 +63,15 @@ deleted_archives保存archive_id、deleted_at、原dev/ino与pending。字段及
 archives、日期、补图版本及去重身份不删除。删除是用户显式确认对HTML文件的操作，不删除论坛原帖，也不重建文件。列表和缺图队列过滤墓碑，known照旧命中；读取/raw/download/补图均关闭，后台补图也在网络前跳过。--check不把确认删除当missing_files，但未完成删除计pending。诊断archives是历史总数，deleted单列；首页篇数为未主动删除的记录，手动移出的未删除历史仍沿用旧契约。
 
 同页阅读仅过滤HTTP输出，原HTML和原摘要不变；下载仍为原字节。单帖占用来自打开的实际文件，不拿旧archives.size替代补图后文件大小。
+
+## 2.0 管理存储与多站隔离
+
+当前新部署使用单独的管理数据库data/hub.sqlite3，不与站点schema7历史混用。每站稳定自动递增ID，不复用；对应forum_key为site-ID、状态data/sites/site-ID/archive.sqlite3、输出output/site-ID。上述首次存档/永久排除/失效/删除契约在各站独立成立。
+
+管理表：admin唯一id=1/username/PBKDF2-hash；sessions仅token摘要、CSRF、认证状态和绝对过期时间；login_limits账户与peer限速；sites独立name/url/cookie/enabled/removed/plan/interval_minutes/daily_time/min_images/next_run/last_run/revision；run_queue以site_id唯一保存kind/items/queued_at。hub_meta.version=1与站点PRAGMA user_version=7分别管理，不能混用。
+
+网站Cookie为HTTP请求头字符串，明文仅在0600管理库内持久化，用于发起请求；Web/API仅公开cookie_set，备份需同等保护。密码永不明文保存，session仅SHA256。setup-token.txt为0600随机一次性能力，初始化事务完成后删除，不在config中保存账户。
+
+sites移除只更新removed/enabled，不删除任何历史或文件。编辑URL仍使用原site_id；切换到不同论坛须新建站点。管理库及所有站点库/output应作为整体备份。新实例不自动导入旧库；当前任务用户已授权备份后清理旧实例。
+
+run_queue保留至worker结束，结果last_run/next_run（crawl时）与队列删除在同事务提交。中断后flock由OS释放，重启可继续队列；先前已发布的本地存档依旧由Store恢复且去重，不覆盖首次版本。同站同kind重复提交去重，不同kind显式冲突；暂停/移除取消待启动项，已有worker不受影响。

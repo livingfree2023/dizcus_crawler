@@ -8,8 +8,8 @@ import codecs
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone, timedelta
 import fcntl
 import hashlib
 import hmac
@@ -40,7 +40,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit, quo
 from urllib.request import Request, build_opener, HTTPCookieProcessor, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 
-VERSION = '1.9.0'
+VERSION = '2.0.0'
 LOG = logging.getLogger('discuz-archive')
 TRACE = secrets.token_hex(6)
 VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
@@ -69,7 +69,7 @@ class InsufficientImages(ArchiveError):
 class JsonLog(logging.Formatter):
     def format(self, record):
         return json.dumps({'time': datetime.now(timezone.utc).isoformat(),
-                           'level': record.levelname, 'trace': TRACE,
+                           'level': record.levelname, 'trace': TRACE, 'worker': record.threadName,
                            'event': record.getMessage()}, ensure_ascii=False)
 
 
@@ -159,6 +159,9 @@ class Config:
     web_base_path: str = ''
     schedule: str = '*-*-* 03:00:00'
     log_level: str = 'INFO'
+    managed: bool = False
+    secure_cookie: bool = False
+    cookie_header: str = ''
 
     @classmethod
     def from_file(cls, path: Path) -> Config:
@@ -172,14 +175,15 @@ class Config:
             p = Path(value).expanduser()
             return (path.parent / p).resolve() if not p.is_absolute() else p.resolve()
 
-        key = str(forum.get('key', '')).strip()
+        managed = 'forum' not in data
+        key = str(forum.get('key', 'managed' if managed else '')).strip()
         if not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', key):
             raise ArchiveError('forum.key must be a stable 1–80 character identifier')
         minimum = archive.get('min_images', 0)
         if type(minimum) is not int or minimum < 0:
             raise ArchiveError('archive.min_images must be a nonnegative integer')
         config = cls(
-            forum_key=key, url=http_url(str(forum.get('url', ''))),
+            forum_key=key, url=http_url(str(forum.get('url', 'https://unused.invalid/' if managed else ''))),
             output_dir=local(archive.get('output_dir', 'output')),
             db_path=local(archive.get('database', 'data/archive.sqlite3')),
             fids=[str(x) for x in forum.get('fids', [])],
@@ -201,7 +205,8 @@ class Config:
             web_token_file=local(web['token_file']) if web.get('token_file') else None,
             web_base_path=web.get('base_path', ''),
             schedule=str(data.get('schedule', {}).get('on_calendar', '*-*-* 03:00:00')),
-            log_level=str(data.get('logging', {}).get('level', 'INFO')).upper())
+            log_level=str(data.get('logging', {}).get('level', 'INFO')).upper(),
+            managed=managed, secure_cookie=bool(web.get('secure_cookie', web.get('host','127.0.0.1') not in {'127.0.0.1','localhost','::1'})))
         if config.style not in {'auto', 'classic', 'x'}:
             raise ArchiveError('forum.style must be auto, classic, or x')
         if type(config.image_workers) is not int or not 1 <= config.image_workers <= 8:
@@ -337,7 +342,10 @@ class Client:
                     if not hasattr(self.thread_local, 'opener'):
                         self.thread_local.opener = build_opener(SafeRedirect(), HTTPCookieProcessor(self.jar))
                     opener = self.thread_local.opener
-                with opener.open(Request(url, headers=headers), timeout=self.config.timeout) as response:
+                request = Request(url, headers=headers)
+                if self.config.cookie_header and urlsplit(url)[:2] == urlsplit(self.config.url)[:2]:
+                    request.add_unredirected_header('Cookie', self.config.cookie_header)
+                with opener.open(request, timeout=self.config.timeout) as response:
                     if response.headers.get('Content-Encoding', 'identity').lower() not in ('identity', ''):
                         raise ArchiveError('Unexpected compressed response')
                     body = response.read(limit + 1)
@@ -2301,7 +2309,7 @@ def render_post_controls(config,prefix,row,manifest,dead,csrf,state,info):
     return content+'<p id="crawl-status" class="muted" role="status">'+html.escape(state['message'])+'</p>'
 
 
-def make_web_server(config: Config):
+def make_web_server(config: Config, *, handler_only=False, session_csrf=None, shared_disks=None, shared_manual=None):
     prefix = normalize_base_path(config.web_base_path)
     token = ''
     if config.web_token_file:
@@ -2310,9 +2318,9 @@ def make_web_server(config: Config):
             raise ArchiveError('Web token must contain at least 24 characters')
     if config.web_host not in {'127.0.0.1', 'localhost', '::1'} and not token:
         raise ArchiveError('Remote Web binding requires web.token_file; use a local HTTPS reverse proxy')
-    csrf_token = secrets.token_urlsafe(32)
-    manual = ManualCrawl(config)
-    disks = DiskStats(config)
+    csrf_token = session_csrf or secrets.token_urlsafe(32)
+    manual = shared_manual or ManualCrawl(config)
+    disks = shared_disks or DiskStats(config)
     cache_lock = threading.Lock()
     cached_state = [0.0, {}]
 
@@ -2636,13 +2644,17 @@ def make_web_server(config: Config):
         if ':' in config.web_host:
             address_family = socket.AF_INET6
 
+    if handler_only:
+        return Handler
     return Server((config.web_host, config.web_port), Handler)
 
 
 def serve(config: Config):
-    server = make_web_server(config)
+    server = make_hub_server(config) if config.managed else make_web_server(config)
     LOG.info('reader_started port=%d', server.server_port)
     print(f'Reader: http://{config.web_host}:{server.server_port}', flush=True)
+    if config.managed and not server.hub.initialized():
+        print('Initialization token file: '+str(server.hub.token_path)+' (private; append token to /setup?token=)',flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -2655,6 +2667,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, default=Path('config.toml'))
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--scheduler', action='store_true', help='Run independent site schedules')
     mode.add_argument('--serve', action='store_true', help='Serve local archives and authenticated controls')
     mode.add_argument('--check', action='store_true', help='Verify local files and history without network requests')
     mode.add_argument('--install', action='store_true', help='Install daily systemd timer and optional reader')
@@ -2679,9 +2692,20 @@ def main(argv=None):
             install_service(config, args.config, dry_run=args.dry_run)
         elif args.serve:
             serve(config)
+        elif args.scheduler:
+            if not config.managed:
+                raise ArchiveError('Scheduler requires managed configuration without [forum]')
+            run_scheduler(config)
         elif args.check:
+            if config.managed:
+                hub = Hub(config)
+                try:
+                    return 0 if all(check_local(hub.site_config(s)) for s in hub.sites(include_removed=True) if hub.site_config(s).db_path.exists()) else 1
+                finally: hub.close()
             return 0 if check_local(config) else 1
         else:
+            if config.managed:
+                return run_sites_once(config)
             return 1 if crawl(config)['failed'] else 0
         return 0
     except (ArchiveError, RuntimeError, OSError, ValueError, sqlite3.Error, tomllib.TOMLDecodeError) as error:
@@ -2690,6 +2714,691 @@ def main(argv=None):
     except KeyboardInterrupt:
         LOG.warning('interrupted; committed archives remain immutable')
         return 130
+
+
+# Managed multi-site control plane. Per-site archive stores retain the first-copy contract.
+def password_hash(password, salt=None):
+    if not isinstance(password,str) or not 12 <= len(password) <= 1024:
+        raise ArchiveError('密码长度须为 12–1024 个字符')
+    salt = salt or secrets.token_hex(16)
+    return salt+'$'+hashlib.pbkdf2_hmac('sha256',password.encode(),salt.encode(),600000).hex()
+
+
+def password_matches(password, encoded):
+    try:
+        salt, digest = encoded.split('$')
+        if not isinstance(password,str) or len(password)>1024:
+            return False
+        return hmac.compare_digest(password_hash(password,salt),encoded)
+    except (ValueError,ArchiveError):
+        return False
+
+
+def next_site_run(site, now=None):
+    now = time.time() if now is None else now
+    if site['plan']=='interval':
+        return now + site['interval_minutes']*60
+    hour,minute = map(int,site['daily_time'].split(':'))
+    stamp = datetime.fromtimestamp(now,timezone.utc).replace(hour=hour,minute=minute,second=0,microsecond=0)
+    if stamp.timestamp()<=now:
+        stamp += timedelta(days=1)
+    return stamp.timestamp()
+
+
+class Hub:
+    def __init__(self, config):
+        self.config = config
+        self.path = config.db_path
+        self.path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+        self.config.output_dir.mkdir(parents=True,exist_ok=True,mode=0o700)
+        self.token_path = self.path.parent/'setup-token.txt'
+        self.disks = DiskStats(config)
+        self.handlers = {}
+        self.workers = set()
+        self.worker_lock = threading.Lock()
+        self.closed = threading.Event()
+        self.snapshot_lock = threading.Lock()
+        self.snapshot_value = dict(version=VERSION,archives=0,rejected=0,pending=0,unavailable=0,deleted=0,pending_deletions=0,failures=0,sites=0,running=0,rows=[],failure_items=[],updated_at=None,errors=0)
+        with self.db() as db:
+            existing = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if existing and 'hub_meta' not in existing:
+                raise ArchiveError('Managed mode requires a fresh management database')
+            db.executescript('''
+              CREATE TABLE IF NOT EXISTS hub_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+              CREATE TABLE IF NOT EXISTS admin(id INTEGER PRIMARY KEY CHECK(id=1),username TEXT NOT NULL,password TEXT NOT NULL);
+              CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,csrf TEXT NOT NULL,authenticated INTEGER NOT NULL,expires REAL NOT NULL);
+              CREATE TABLE IF NOT EXISTS login_limits(key TEXT PRIMARY KEY,attempts INTEGER NOT NULL,until REAL NOT NULL);
+              CREATE TABLE IF NOT EXISTS run_queue(site_id INTEGER PRIMARY KEY,kind TEXT NOT NULL,items TEXT,queued_at REAL NOT NULL);
+              CREATE TABLE IF NOT EXISTS sites(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,url TEXT NOT NULL,cookie TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL,removed INTEGER NOT NULL DEFAULT 0,plan TEXT NOT NULL,interval_minutes INTEGER NOT NULL,daily_time TEXT NOT NULL,min_images INTEGER NOT NULL,next_run REAL NOT NULL,last_run TEXT,revision INTEGER NOT NULL DEFAULT 1);
+              INSERT OR IGNORE INTO hub_meta VALUES('version','1');
+            ''')
+        os.chmod(self.path,0o600)
+        if not self.initialized():
+            try:
+                fd=os.open(self.token_path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+                with os.fdopen(fd,'w') as file:
+                    file.write(secrets.token_urlsafe(32));file.flush();os.fsync(file.fileno())
+            except FileExistsError:
+                if self.token_path.is_symlink() or not self.token_path.is_file():
+                    raise ArchiveError('Unsafe initialization token file')
+            os.chmod(self.token_path,0o600)
+
+    @contextmanager
+    def db(self):
+        db=sqlite3.connect(self.path,timeout=10)
+        db.row_factory=sqlite3.Row
+        try:
+            db.execute('PRAGMA busy_timeout=10000')
+            db.execute('PRAGMA synchronous=FULL')
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback();raise
+        finally:db.close()
+
+    def initialized(self):
+        with self.db() as db:return db.execute('SELECT 1 FROM admin').fetchone() is not None
+
+    def setup_valid(self,token):
+        if self.initialized() or not isinstance(token,str):return False
+        try:return hmac.compare_digest(token.encode(),self.token_path.read_bytes().strip())
+        except OSError:return False
+
+    def session(self,raw):
+        if not raw or len(raw)>128:return None
+        with self.db() as db:
+            row=db.execute('SELECT * FROM sessions WHERE hash=? AND expires>?',(hashlib.sha256(raw.encode()).hexdigest(),time.time())).fetchone()
+            return dict(row) if row else None
+
+    def new_session(self,authenticated=False):
+        raw=secrets.token_urlsafe(32);csrf=secrets.token_urlsafe(32)
+        with self.db() as db:
+            db.execute('DELETE FROM sessions WHERE expires<?',(time.time(),))
+            db.execute('INSERT INTO sessions VALUES(?,?,?,?)',(hashlib.sha256(raw.encode()).hexdigest(),csrf,int(authenticated),time.time()+(43200 if authenticated else 1800)))
+        return raw,self.session(raw)
+
+    def create_admin(self,token,username,password,confirm):
+        if not self.setup_valid(token):raise ArchiveError('初始化链接无效或已使用')
+        username=self.validate_account(username,password,confirm)
+        encoded=password_hash(password)
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if db.execute('SELECT 1 FROM admin').fetchone() or not self.setup_valid(token):
+                raise ArchiveError('初始化链接无效或已使用')
+            db.execute('INSERT INTO admin VALUES(1,?,?)',(username,encoded))
+            db.execute('DELETE FROM sessions')
+        self.token_path.unlink(missing_ok=True)
+        LOG.info('admin_initialized')
+
+    @staticmethod
+    def validate_account(username,password,confirm):
+        if not isinstance(username,str) or not re.fullmatch(r'[\w.@-]{3,40}',username.strip()):
+            raise ArchiveError('用户名须为 3–40 个字母、数字或 . @ _ -')
+        if password!=confirm:raise ArchiveError('两次输入的密码不一致')
+        if not isinstance(password,str) or not 12<=len(password)<=1024:
+            raise ArchiveError('密码长度须为 12–1024 个字符')
+        return username.strip()
+
+    def login(self,username,password,peer,old_hash=None):
+        # Account-wide plus peer bucket; forwarding headers cannot bypass the limit.
+        now=time.time();keys=['account',hashlib.sha256(peer.encode()).hexdigest()]
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            for key in keys:
+                row=db.execute('SELECT * FROM login_limits WHERE key=?',(key,)).fetchone()
+                if row and row['until']>now and row['attempts']>=10:
+                    raise ArchiveError('登录尝试过多，请 15 分钟后重试')
+            for key in keys:
+                db.execute('INSERT INTO login_limits VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN until<=? THEN 1 ELSE attempts+1 END,until=CASE WHEN until<=? THEN excluded.until ELSE until END',(key,now+900,now,now))
+            row=db.execute('SELECT * FROM admin').fetchone()
+        # Always perform a password hash, including an unknown username.
+        encoded=row['password'] if row else '0'*32+'$'+'0'*64
+        valid=password_matches(password,encoded)
+        if not row or not valid or not isinstance(username,str) or not hmac.compare_digest(username.encode(),row['username'].encode()):
+            LOG.warning('login_failed');raise ArchiveError('用户名或密码错误')
+        raw=secrets.token_urlsafe(32);csrf=secrets.token_urlsafe(32);expires=time.time()+43200
+        session_hash=hashlib.sha256(raw.encode()).hexdigest()
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            current=db.execute('SELECT password,username FROM admin').fetchone()
+            if not current or current['password']!=encoded or current['username']!=row['username']:
+                raise ArchiveError('账户已更新，请重新登录')
+            db.executemany('DELETE FROM login_limits WHERE key=?',[(key,) for key in keys])
+            if old_hash:db.execute('DELETE FROM sessions WHERE hash=?',(old_hash,))
+            db.execute('INSERT INTO sessions VALUES(?,?,1,?)',(session_hash,csrf,expires))
+        LOG.info('login_succeeded')
+        return raw,dict(hash=session_hash,csrf=csrf,authenticated=1,expires=expires)
+
+    def update_account(self,session_hash,username,current,password,confirm):
+        username=self.validate_account(username,password,confirm)
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT * FROM admin').fetchone()
+            if not row or not password_matches(current,row['password']):raise ArchiveError('当前密码错误')
+            db.execute('UPDATE admin SET username=?,password=? WHERE id=1',(username,password_hash(password)))
+            db.execute('DELETE FROM sessions WHERE hash<>?',(session_hash,))
+            db.execute('UPDATE sessions SET csrf=? WHERE hash=?',(secrets.token_urlsafe(32),session_hash))
+        LOG.info('account_updated')
+
+    def sites(self,include_removed=False):
+        with self.db() as db:
+            return [dict(r) for r in db.execute('SELECT * FROM sites'+('' if include_removed else ' WHERE removed=0')+' ORDER BY id')]
+
+    def site(self,site_id):
+        with self.db() as db:
+            row=db.execute('SELECT * FROM sites WHERE id=?',(site_id,)).fetchone()
+            if not row:raise ArchiveError('网站不存在')
+            return dict(row)
+
+    def site_config(self,site):
+        key='site-'+str(site['id'])
+        return replace(self.config,managed=False,forum_key=key,url=site['url'],cookie_file=None,cookie_header=site['cookie'],
+                       db_path=self.path.parent/'sites'/key/'archive.sqlite3',output_dir=self.config.output_dir/key,
+                       web_token_file=None,web_host='127.0.0.1',web_base_path=self.config.web_base_path+'/s/'+str(site['id']),
+                       min_images=site['min_images'],fids=[],exclude_fids=[])
+
+    def public_sites(self):
+        with self.db() as db:queued={r[0] for r in db.execute('SELECT site_id FROM run_queue')}
+        result=[]
+        for s in self.sites():
+            c=self.site_config(s)
+            result.append({k:s[k] for k in ('id','name','url','enabled','plan','interval_minutes','daily_time','min_images','next_run','last_run')})
+            result[-1].update(cookie_set=bool(s['cookie']),timezone='UTC',running=crawl_is_running(c),queued=s['id'] in queued,progress=read_progress(c))
+            result[-1]['last_run']=json.loads(s['last_run']) if s['last_run'] else None
+        return result
+
+    def save_site(self,values):
+        def integer(key,minimum,maximum,default):
+            value=values.get(key,default)
+            if type(value)is not int or not minimum<=value<=maximum:raise ArchiveError('无效的 '+key)
+            return value
+        site_id=values.get('id')
+        if site_id is not None and (type(site_id)is not int or site_id<1):raise ArchiveError('无效的网站 ID')
+        name=values.get('name','')
+        if not isinstance(name,str) or not 1<=len(name.strip())<=60:raise ArchiveError('网站名称须为 1–60 个字符')
+        if not isinstance(values.get('url'),str) or len(values['url'])>4096:raise ArchiveError('无效的网站 URL')
+        try:url=http_url(values['url'])
+        except ValueError:raise ArchiveError('无效的网站 URL') from None
+        plan=values.get('plan','interval');daily=values.get('daily_time','03:00')
+        if plan not in {'interval','daily'} or not isinstance(daily,str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',daily):raise ArchiveError('无效的抓取计划')
+        interval=integer('interval_minutes',1,525600,360);minimum=integer('min_images',0,10000,1)
+        cookie=values.get('cookie','')
+        if not isinstance(cookie,str) or len(cookie)>16384 or any(ord(c)<32 or ord(c)==127 or ord(c)>255 for c in cookie):raise ArchiveError('Cookie 须为不含换行的 HTTP Cookie 字符串')
+        if type(values.get('enabled',True))is not bool or type(values.get('clear_cookie',False))is not bool:raise ArchiveError('无效的启用或清除选项')
+        data=dict(plan=plan,interval_minutes=interval,daily_time=daily)
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            old=db.execute('SELECT * FROM sites WHERE id=? AND removed=0',(site_id,)).fetchone() if site_id else None
+            if site_id and not old:raise ArchiveError('网站不存在或已移除')
+            if db.execute('SELECT 1 FROM sites WHERE url=? AND removed=0 AND id<>?',(url,site_id or 0)).fetchone():raise ArchiveError('该网站地址已经添加')
+            secret='' if values.get('clear_cookie') else cookie.strip() or (old['cookie'] if old else '')
+            args=(name.strip(),url,secret,int(values.get('enabled',True)),plan,interval,daily,minimum,next_site_run(data))
+            if old:
+                db.execute('UPDATE sites SET name=?,url=?,cookie=?,enabled=?,plan=?,interval_minutes=?,daily_time=?,min_images=?,next_run=?,revision=revision+1 WHERE id=?',args+(site_id,))
+            else:
+                site_id=db.execute('INSERT INTO sites(name,url,cookie,enabled,plan,interval_minutes,daily_time,min_images,next_run) VALUES(?,?,?,?,?,?,?,?,?)',args).lastrowid
+        LOG.info('site_saved site_id=%d',site_id)
+        return site_id
+
+    def remove_site(self,site_id):
+        if type(site_id)is not int:raise ArchiveError('无效的网站 ID')
+        with self.db() as db:
+            if not db.execute('UPDATE sites SET removed=1,enabled=0,revision=revision+1 WHERE id=? AND removed=0',(site_id,)).rowcount:raise ArchiveError('网站不存在或已移除')
+        LOG.info('site_removed site_id=%d',site_id)
+
+    def acquire_slot(self):
+        for index in range(2):
+            fd=os.open(self.path.parent/('worker-'+str(index)+'.lock'),os.O_CREAT|os.O_RDWR,0o600)
+            try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);return fd
+            except BlockingIOError:os.close(fd)
+        raise ArchiveError('已有两个网站任务运行，请稍后重试')
+
+    def start(self,site_id,kind='crawl',archive_id=None,items=None,_queued=False):
+        site=self.site(site_id)
+        if kind=='crawl' and site['removed']:raise ArchiveError('此网站已移除')
+        slot=self.acquire_slot();c=self.site_config(site);guard=crawl_lock(c)
+        try:guard.__enter__()
+        except BaseException:os.close(slot);raise
+        try:
+            Progress(c).update(phase='queued')
+            worker=threading.Thread(target=self._run,args=(site_id,c,guard,slot,kind,archive_id,items,_queued),daemon=True,name='site-'+str(site_id))
+            with self.worker_lock:self.workers.add(worker)
+            worker.start()
+        except BaseException:
+            guard.__exit__(*sys.exc_info());os.close(slot);raise
+        LOG.info('site_task_accepted site_id=%d kind=%s',site_id,kind)
+
+    def _run(self,site_id,c,guard,slot,kind,archive_id,items,queued=False):
+        began=time.monotonic()
+        try:
+            if kind=='crawl':stats=crawl(c,_lock_held=True)
+            elif kind=='repair':stats=repair_images(c,archive_id)
+            elif kind=='legacy':stats=bootstrap_legacy_images(c,archive_id)
+            elif kind=='failures':stats=retry_failed_posts(c,items)
+            else:raise ArchiveError('Unknown task')
+            result=dict(status='finished',stats=stats)
+        except Exception as error:
+            LOG.error('site_task_failed site_id=%d type=%s',site_id,type(error).__name__)
+            result=dict(status='failed',error=type(error).__name__)
+            try:Progress(c).update(status='failed',phase='failed')
+            except OSError:pass
+        finally:
+            try:
+                current=self.site(site_id)
+                result.update(finished_at=datetime.now(timezone.utc).isoformat(),elapsed_ms=int((time.monotonic()-began)*1000),kind=kind)
+                with self.db() as db:
+                    if kind=='crawl':db.execute('UPDATE sites SET last_run=?,next_run=? WHERE id=?',(json.dumps(result),next_site_run(current),site_id))
+                    else:db.execute('UPDATE sites SET last_run=? WHERE id=?',(json.dumps(result),site_id))
+                    if queued:db.execute('DELETE FROM run_queue WHERE site_id=?',(site_id,))
+            except Exception:LOG.exception('site_result_failed site_id=%d',site_id)
+            guard.__exit__(None,None,None);os.close(slot)
+            with self.worker_lock:self.workers.discard(threading.current_thread())
+            self.disks.refresh()
+            LOG.info('site_task_finished site_id=%d elapsed_ms=%d',site_id,int((time.monotonic()-began)*1000))
+
+    def enqueue(self,site_id,kind='crawl',items=None):
+        site=self.site(site_id)
+        if site['removed'] or not site['enabled']:
+            raise ArchiveError('此网站已暂停或移除')
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            old=db.execute('SELECT kind FROM run_queue WHERE site_id=?',(site_id,)).fetchone()
+            if old and old['kind']!=kind:raise ArchiveError('此网站已排队其他任务，请稍后重试')
+            db.execute('INSERT OR IGNORE INTO run_queue VALUES(?,?,?,?)',(site_id,kind,json.dumps(items) if items is not None else None,time.time()))
+
+    def drain_queue(self):
+        try:
+            with crawl_lock(replace(self.config,db_path=self.path.parent/'queue')):
+                with self.db() as db:queued=[dict(r) for r in db.execute('SELECT * FROM run_queue ORDER BY queued_at,site_id')]
+                for task in queued:
+                    site=self.site(task['site_id'])
+                    if site['removed'] or not site['enabled']:
+                        with self.db() as db:db.execute('DELETE FROM run_queue WHERE site_id=?',(site['id'],))
+                        continue
+                    try:self.start(site['id'],task['kind'],items=json.loads(task['items']) if task['items'] else None,_queued=True)
+                    except ArchiveError:continue
+        except ArchiveError:pass
+
+    def schedule_tick(self,now=None):
+        now=time.time() if now is None else now
+        self.drain_queue()
+        for s in self.sites():
+            if s['enabled'] and s['next_run']<=now and not crawl_is_running(self.site_config(s)):
+                try:self.start(s['id'])
+                except ArchiveError:continue
+
+    def refresh_snapshot(self):
+        result=dict(version=VERSION,archives=0,rejected=0,pending=0,unavailable=0,deleted=0,pending_deletions=0,failures=0,sites=len(self.sites()),running=0,rows=[],failure_items=[],updated_at=datetime.now(timezone.utc).isoformat(),errors=0)
+        for s in self.sites(include_removed=True):
+            c=self.site_config(s)
+            result['running']+=int(crawl_is_running(c))
+            if not c.db_path.exists():continue
+            try:
+                with readonly_db(c) as db:
+                    for key,table in [('rejected','rejected'),('pending','pending'),('unavailable','unavailable_threads'),('deleted','deleted_archives')]:result[key]+=db.execute('SELECT count(*) FROM '+table).fetchone()[0]
+                    result['pending_deletions']+=db.execute('SELECT count(*) FROM deleted_archives WHERE pending=1').fetchone()[0]
+                    for r in db.execute('SELECT a.*,d.published_at FROM archives a LEFT JOIN archive_dates d ON a.forum_key=d.forum_key AND a.tid=d.tid WHERE NOT EXISTS(SELECT 1 FROM deleted_archives x WHERE x.archive_id=a.id)'):
+                        r=effective_archive(db,r)
+                        result['rows'].append(dict(id=str(s['id'])+'-'+str(r['id']),title=r['title'],site=s['name'],site_id=s['id'],published_at=r.get('published_at'),archived_at=r['archived_at'],size=format_bytes(r['size'])))
+                    for item in failure_items(db,c):
+                        item=dict(item,site_id=s['id'],site=s['name'])
+                        route='/api/failures/post/'+str(item['id'])+'/retry' if item['kind']=='post' else '/api/post/'+str(item['id'])+'/retry-images'
+                        item['action']=c.web_base_path+route
+                        result['failure_items'].append(item)
+            except (sqlite3.Error,OSError,ArchiveError):
+                result['errors']+=1;LOG.warning('site_snapshot_failed site_id=%d',s['id'])
+        result['archives']=len(result['rows']);result['failures']=len(result['failure_items'])
+        with self.snapshot_lock:self.snapshot_value=result
+
+    def snapshot(self):
+        with self.snapshot_lock:return dict(self.snapshot_value)
+
+    def background(self):
+        def refresh():
+            while not self.closed.is_set():
+                try:
+                    self.drain_queue()
+                    self.refresh_snapshot()
+                except Exception:LOG.exception('hub_snapshot_failed')
+                self.closed.wait(5)
+        self.snapshot_thread=threading.Thread(target=refresh,name='hub-snapshot',daemon=True);self.snapshot_thread.start()
+
+    def close(self):
+        self.closed.set()
+        if hasattr(self,'snapshot_thread'):self.snapshot_thread.join(timeout=5)
+
+
+class HubManual:
+    def __init__(self,hub,site_id):self.hub,self.site_id=hub,site_id
+    def start(self,archive_id=None,items=None,legacy_id=None):
+        kind='legacy' if legacy_id is not None else 'failures' if items is not None else 'repair' if archive_id is not None else 'crawl'
+        self.hub.start(self.site_id,kind,legacy_id if legacy_id is not None else archive_id,items)
+
+
+def run_scheduler(config):
+    # One scheduler per catalog; per-site/slot flocks also protect Web and CLI.
+    scheduler_config=replace(config,db_path=config.db_path.parent/'scheduler')
+    with crawl_lock(scheduler_config):
+        hub=Hub(config)
+        LOG.info('scheduler_started max_parallel_sites=2 timezone=UTC')
+        try:
+            while True:
+                hub.schedule_tick();time.sleep(2)
+        finally:hub.close()
+
+
+def run_sites_once(config):
+    hub=Hub(config)
+    try:
+        for s in hub.sites():
+            if not s['enabled']:continue
+            while True:
+                try:hub.start(s['id']);break
+                except ArchiveError:
+                    if crawl_is_running(hub.site_config(s)):break
+                    time.sleep(.2)
+        while True:
+            with hub.worker_lock:workers=list(hub.workers)
+            if not workers:break
+            for worker in workers:worker.join(timeout=.5)
+        return int(any(json.loads(s['last_run'] or '{}').get('status')=='failed' or json.loads(s['last_run'] or '{}').get('stats',{}).get('failed',0) for s in hub.sites()))
+    finally:hub.close()
+
+
+HUB_STYLE = r'''
+:root{--bg:#f6f7f9;--card:#fff;--line:#e6e9ed;--ink:#202b39;--muted:#75808e;--accent:#236750;--soft:#e9f3ee;--red:#b24646}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}button,input,select{font:inherit}button{cursor:pointer;border:1px solid var(--line);background:white;border-radius:8px;padding:8px 14px;color:var(--ink)}button:hover{background:#f3f5f7}button.primary{background:var(--accent);border-color:var(--accent);color:white}button.danger{color:var(--red)}button.quiet{border:0;background:none;color:var(--muted)}button:focus-visible,a:focus-visible{outline:3px solid #8db8ab;outline-offset:2px}input,select{width:100%;border:1px solid #dce1e7;border-radius:8px;padding:10px 12px;background:white;color:var(--ink)}input:focus,select:focus{outline:2px solid #b4d6c7;border-color:var(--accent)}label{display:block;font-weight:550;margin-bottom:7px}h1,h2,h3,p{margin-top:0}h1{font-size:27px;letter-spacing:-.6px;margin-bottom:7px}h2{font-size:21px;margin:0}h3{font-size:16px;margin:0}a{color:var(--accent);text-decoration:none}.muted{color:var(--muted)}.small{font-size:12px}.row{display:flex;align-items:center;gap:12px}.between{justify-content:space-between}.stack{display:grid;gap:18px}.hidden,[hidden]{display:none!important}.brand{font-weight:700;letter-spacing:-.3px;font-size:18px}.mark{display:inline-grid;place-items:center;background:var(--accent);color:white;width:29px;height:29px;border-radius:8px;margin-right:9px}.shell{max-width:1160px;margin:auto;padding:0 32px}.top{height:86px;border-bottom:1px solid var(--line)}.tag{font-size:11px;padding:2px 8px;border-radius:5px;background:#edf0f4;color:var(--muted);font-weight:400}.intro{padding:39px 0 23px}.stats{display:grid;grid-template-columns:repeat(4,1fr);background:white;border:1px solid var(--line);border-radius:12px;margin-bottom:26px}.stat{padding:22px 25px;border-right:1px solid var(--line)}.stat:last-child{border:0}.number{font-size:26px;letter-spacing:-.5px;font-weight:600}.toolbar{margin-bottom:15px;flex-wrap:wrap}.toolbar select{width:auto;min-width:140px;padding:8px 12px}.toolbar input{width:235px;padding:8px 12px}.table-wrap{background:white;border:1px solid var(--line);border-radius:12px;overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap}th{text-align:left;font-size:12px;font-weight:500;color:var(--muted);background:#fafbfc}td,th{padding:16px 21px;border-bottom:1px solid var(--line)}tr:last-child td{border-bottom:0}.post-title{font-weight:550;color:var(--ink)}.status{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--accent)}.status:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.status.off{color:var(--muted)}.status.busy{color:#a6782b}.pagination{padding:18px 0}.footer{border-top:1px solid var(--line);margin-top:38px;padding:18px 0;color:var(--muted);font-size:12px}.auth{min-height:calc(100vh - 58px);display:grid;place-items:center;padding:40px 20px}.auth-box{width:430px;max-width:100%}.auth-card{background:white;border:1px solid var(--line);border-radius:16px;padding:35px;box-shadow:0 12px 45px #25304706;margin-top:27px}.auth-card h1{font-size:25px}.field{margin:18px 0}.help{font-size:12px;color:var(--muted);margin:6px 0 0}.full{width:100%}.error{color:var(--red);font-size:12px;min-height:18px}.auth-foot{text-align:center;color:var(--muted);font-size:12px;margin:20px 0}dialog{border:1px solid var(--line);border-radius:16px;padding:0;box-shadow:0 25px 90px #16233425;color:var(--ink);width:850px;max-width:calc(100vw - 32px);max-height:90vh}dialog::backdrop{background:#17242f66;backdrop-filter:blur(3px)}.dialog-head{padding:24px 28px 18px;border-bottom:1px solid var(--line)}.tabs{display:flex;gap:22px;padding:0 28px;border-bottom:1px solid var(--line)}.tabs button{border:0;border-radius:0;padding:14px 0;color:var(--muted);background:none;border-bottom:2px solid transparent}.tabs button.active{color:var(--accent);border-bottom-color:var(--accent)}.dialog-content{padding:25px 28px;max-height:65vh;overflow:auto}.site{border:1px solid var(--line);border-radius:10px;padding:18px;margin-top:14px}.site-name{font-weight:650}.site-url{font-size:12px;color:var(--muted);overflow-wrap:anywhere;margin:3px 0 13px}.site-meta{display:flex;gap:20px;font-size:12px;color:var(--muted);flex-wrap:wrap}.site-actions{display:flex;gap:5px;margin-top:15px}.site-actions button{font-size:12px;padding:5px 11px}.notice{background:#f4f7f6;border:1px solid #e3ebe6;border-radius:8px;padding:12px 15px;font-size:12px;color:#52685c}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 20px}.form-grid .wide{grid-column:1/-1}.editor-actions{border-top:1px solid var(--line);padding-top:18px;margin-top:24px}.cookie-row{display:flex;gap:8px}.cookie-row input{min-width:0}.switch-label{display:flex;align-items:center;gap:9px;font-weight:400}.switch-label input{width:auto;accent-color:var(--accent)}.confirm{width:430px}.toast{position:fixed;bottom:30px;left:50%;transform:translateX(-50%);background:#233e33;color:white;border-radius:9px;padding:12px 22px;z-index:5;box-shadow:0 5px 25px #0002}.proto-nav{font-size:12px;text-align:center;padding:15px;color:var(--muted)}.proto-nav a{margin:0 8px}.demo-note{font-size:12px;color:var(--muted);margin-bottom:16px}.empty{text-align:center;padding:40px;color:var(--muted)}@media(max-width:700px){.shell{padding:0 18px}.top{height:72px}.stats{grid-template-columns:1fr 1fr}.stat{padding:15px 18px}.stat:nth-child(2){border-right:0}.stat:nth-child(-n+2){border-bottom:1px solid var(--line)}.intro{padding-top:26px}.intro.row{align-items:flex-start}.intro h1{font-size:23px}.intro .muted{font-size:12px}.toolbar input{flex:1;width:140px}.dialog-content{padding:20px}.dialog-head{padding:20px}.tabs{padding:0 20px}.form-grid{grid-template-columns:1fr}.form-grid .wide{grid-column:auto}.auth-card{padding:27px}.top .tag{display:none}.site-meta{gap:10px}.intro>button{white-space:nowrap}td,th{padding:13px 16px}}
+
+button:disabled{cursor:default;opacity:.5}a.post-title:hover{text-decoration:underline}.stats .number{font-variant-numeric:tabular-nums}.site-actions{flex-wrap:wrap}.site-next{overflow-wrap:anywhere}.failure-link{white-space:normal;overflow-wrap:anywhere}.stats .number .small{font-weight:400}.dialog-content .table-wrap td{white-space:normal}.dialog-content .table-wrap{margin-top:16px}#runStatus{min-height:20px}.post-title{overflow-wrap:anywhere}@media(max-width:700px){.toolbar>.row{flex-wrap:wrap}.toolbar input{min-width:130px}#runStatus{line-height:1.7}}'''
+
+HUB_BODY = r'''
+<section id="setup" class="auth"><div class="auth-box"><div class="brand"><span class="mark">▤</span>存档</div><div class="auth-card"><span class="tag">首次使用</span><h1 style="margin-top:15px">创建你的管理员账户</h1><p class="muted">设置登录凭据，开始管理你的论坛存档。</p><form id="setupForm"><div class="field"><label for="setupUser">用户名</label><input id="setupUser" autocomplete="username" placeholder="设置用户名" minlength="3" maxlength="40" required></div><div class="field"><label for="setupPass">密码</label><input id="setupPass" type="password" autocomplete="new-password" minlength="12" placeholder="至少 12 个字符" required></div><div class="field"><label for="setupConfirm">确认密码</label><input id="setupConfirm" type="password" autocomplete="new-password" required placeholder="再次输入密码"></div><div id="setupError" class="error" aria-live="polite"></div><button class="primary full">创建账户并进入</button></form><p class="help" style="margin-top:16px">管理员创建完成后，此初始化入口将关闭。</p></div><p class="auth-foot">通过服务器提供的一次性初始化链接进入此页面。</p></div></section>
+<section id="login" class="auth" hidden><div class="auth-box"><div class="brand"><span class="mark">▤</span>存档</div><div class="auth-card"><h1>欢迎回来</h1><p class="muted">登录以查看存档和管理网站。</p><form id="loginForm"><div class="field"><label for="loginUser">用户名</label><input id="loginUser" autocomplete="username" required placeholder="你的用户名"></div><div class="field"><label for="loginPass">密码</label><input id="loginPass" type="password" autocomplete="current-password" required placeholder="输入密码"></div><div id="loginError" class="error" aria-live="polite"></div><button class="primary full">登录</button></form></div></div></section>
+<main id="home" hidden><div class="shell"><header class="top row between"><div class="row"><div class="brand"><span class="mark">▤</span>存档</div></div><div class="row"><button id="openSettings">⚙ 设置</button><button class="quiet" id="logout">退出</button></div></header><section class="intro row between"><div><h1>你的存档</h1><p class="muted" style="margin:0">值得保存的内容，留在自己的空间里。</p></div><button class="primary" id="crawlAll">抓取全部</button></section><p id="runStatus" class="muted small" role="status"></p><p id="pageError" class="error" role="alert"></p><section class="stats"><div class="stat"><div class="muted small">已存档帖子</div><div class="number" id="archiveCount">—</div></div><div class="stat"><div class="muted small">磁盘占用</div><div class="number" id="diskCount">—</div></div><div class="stat"><div class="muted small">监控网站</div><div class="number" id="siteCount">—</div></div><div class="stat"><div class="muted small">待处理失败</div><button class="quiet number" style="padding:0;color:#a6782b" id="failed">— <span style="font-size:12px;font-weight:400">查看 →</span></button></div></section><div class="row between toolbar"><div class="row"><select id="filter" aria-label="筛选网站"><option value="">全部网站</option></select><input id="search" type="search" placeholder="搜索帖子标题" aria-label="搜索帖子标题"></div><div class="row"><span class="muted small">每页</span><select id="pageSize" aria-label="每页数量" style="min-width:70px"><option>20</option><option>50</option><option>100</option></select></div></div><div class="table-wrap"><table><thead><tr><th>帖子标题</th><th>来源网站</th><th><button class="quiet" id="sort" style="font-size:12px;padding:0">发帖时间 ↓</button></th><th>文件大小</th></tr></thead><tbody id="posts"></tbody></table></div><div class="row between pagination"><span class="muted small" id="shown"></span><div class="row"><button id="previousPage" disabled>上一页</button><span class="small" id="pageNumber">1 / 1</span><button id="nextPage" disabled>下一页</button></div></div><footer class="footer row between"><span>存档</span><button class="quiet small" id="openAbout">关于</button></footer></div></main>
+
+<dialog id="settings" aria-labelledby="settingsTitle"><div class="dialog-head row between"><h2 id="settingsTitle">设置</h2><button class="quiet" id="closeSettings" aria-label="关闭设置">✕</button></div><nav class="tabs" aria-label="设置分类"><button data-tab="sites" class="active">网站管理</button><button data-tab="account">账户</button><button data-tab="about">关于</button></nav><div class="dialog-content"><section id="sitesTab"><div id="siteList"><div class="row between"><div><h3>监控网站</h3><div class="muted small">独立的登录凭据与抓取计划。</div></div><button class="primary" id="addSite">＋ 添加网站</button></div><div id="sites"></div><p class="help" style="margin-top:18px">修改、暂停或移除网站均不会删除已存档的帖子。</p></div><form id="siteForm" hidden><div class="row" style="margin-bottom:20px"><button type="button" class="quiet" id="backSites">← 返回</button><h3 id="editorTitle">添加网站</h3></div><div class="form-grid"><div class="field"><label for="siteName">网站名称</label><input id="siteName" required maxlength="60" placeholder="例如：摄影论坛"></div><div class="field"><label for="siteUrl">论坛 URL</label><input id="siteUrl" type="url" required placeholder="https://forum.example.com/"><p class="help">支持论坛首页或指定板块，只抓取精华帖。</p></div><div class="field wide"><label for="siteCookie">Cookie <span class="muted small">（可选）</span></label><div class="cookie-row"><input id="siteCookie" type="password" autocomplete="off" placeholder="无需登录可留空"><button type="button" id="showCookie" aria-label="显示Cookie">显示</button></div><p id="cookieHelp" class="help">仅用于此网站的请求；保存后不会回显。</p></div><div class="field"><label for="plan">抓取计划</label><select id="plan"><option value="interval">固定间隔</option><option value="daily">每天定时</option></select></div><div id="intervalFields" class="field"><label for="interval">每隔</label><div class="row"><input id="interval" type="number" value="6" min="1" max="525600" required><select id="unit" aria-label="间隔单位"><option value="hour">小时</option><option value="minute">分钟</option></select></div></div><div id="dailyFields" class="field" hidden><label for="dailyTime">每天开始时间</label><input id="dailyTime" type="time" value="03:00"><p class="help">时区：<span id="siteTimezone">服务器本地时区</span>。</p></div><div class="field"><label for="threshold">至少成功下载图片</label><div class="row"><input id="threshold" type="number" min="0" max="10000" value="5" required><span class="muted">张</span></div><p class="help">低于阈值永久跳过；不影响已有存档。</p></div><div class="field"><label>运行状态</label><label class="switch-label"><input id="enabled" type="checkbox" checked>启用此网站的自动抓取</label></div></div><div class="notice" id="urlNotice" hidden>仅在同一论坛换域名时修改 URL。若切换到另一个论坛，请添加新网站，避免混用抓取历史。</div><p class="error" id="siteError" aria-live="polite"></p><div class="editor-actions row between"><button type="button" id="cancelEdit">取消</button><button class="primary">保存网站</button></div></form></section><section id="accountTab" hidden><h3>管理员账户</h3><p class="muted small">修改密码后，其他设备上的登录将失效。</p><form id="accountForm" style="max-width:430px"><div class="field"><label for="accountName">用户名</label><input id="accountName" required minlength="3" autocomplete="username"></div><div class="field"><label for="currentPass">当前密码</label><input id="currentPass" type="password" required autocomplete="current-password"></div><div class="field"><label for="newPass">新密码</label><input id="newPass" type="password" minlength="12" required autocomplete="new-password" placeholder="至少 12 个字符"></div><div class="field"><label for="newConfirm">确认新密码</label><input id="newConfirm" type="password" required autocomplete="new-password"></div><p class="error" id="accountError" aria-live="polite"></p><button class="primary">更新账户</button></form></section><section id="aboutTab" hidden><h3>关于存档</h3><p style="margin-top:14px">保存 Discuz 论坛精华帖的主帖与图片，支持 GIF、离线阅读和增量补图。</p><p class="muted">内容来自你添加的论坛，版权归原作者及权利人所有。请在授权范围内保存和使用。</p><p class="muted small">常规抓取只保存首次快照，后续修改不会覆盖；手动补图只处理缺失图片。暂停或移除监控不会删除已有存档。阅读页面只使用本地文件。</p><p class="muted small">单脚本、Python 标准库；诊断信息可通过已登录的只读接口查看。</p><p class="small">作者：<a href="mailto:livingfree2023@outlook.com">livingfree2023@outlook.com</a></p></section></div></dialog>
+<dialog id="confirm" class="confirm" aria-labelledby="confirmTitle"><div class="dialog-head"><h2 id="confirmTitle">移除网站？</h2></div><div class="dialog-content"><p id="removeText"></p><div class="notice">已存档的帖子和抓取历史会保留。移除后不再自动监控此网站。</div><div class="row" style="justify-content:flex-end;margin-top:24px"><button id="cancelRemove">取消</button><button class="danger" id="doRemove">移除网站</button></div></div></dialog><dialog id="failuresDialog" aria-labelledby="failuresTitle"><div class="dialog-head row between"><h2 id="failuresTitle">失败帖子</h2><button id="closeFailures" class="quiet" aria-label="关闭失败列表">✕</button></div><div class="dialog-content"><div id="retryAllWrap"></div><div class="table-wrap"><table><thead><tr><th>标题</th><th>原因</th><th>操作</th></tr></thead><tbody id="failureRows"></tbody></table></div><p id="failureError" class="error" role="alert"></p></div></dialog><div id="toast" class="toast" role="status" hidden></div>
+'''
+
+HUB_JS = r''''use strict';
+(() => {
+  const $ = id => document.getElementById(id);
+  const config = document.body.dataset;
+  const prefix = config.prefix || '';
+  let csrf = config.csrf || '', sites = [], username = '', editId = null, removeId = null;
+  let page = 1, count = 0, ascending = false, listRequest = 0, refreshing = false, searchTimer, toastTimer;
+  const el = (tag, text, cls) => {const n=document.createElement(tag); if(text!==undefined)n.textContent=text; if(cls)n.className=cls; return n;};
+  const message = error => error instanceof Error ? error.message : String(error);
+  function notify(text) {$('toast').textContent=text; $('toast').hidden=false; clearTimeout(toastTimer); toastTimer=setTimeout(()=>$('toast').hidden=true,4500);}
+  function bytes(value) {let n=Number(value); if(!Number.isFinite(n)||n<0)return '—'; const units=['B','KiB','MiB','GiB','TiB']; let i=0;while(n>=1024&&i<units.length-1){n/=1024;i++;}return (i?n.toFixed(2):String(n))+' '+units[i];}
+  function date(value) {if(!value)return '未知'; const parsed=new Date(typeof value==='number'&&value<1e12?value*1000:value);return Number.isNaN(parsed.getTime())?String(value):parsed.toLocaleString('zh-CN',{hour12:false});}
+  async function api(path, data) {
+    let response;
+    try {response=await fetch(prefix+path,{method:data===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',headers:data===undefined?{'Accept':'application/json'}:{'Content-Type':'application/json','Accept':'application/json'},body:data===undefined?undefined:JSON.stringify({...data,csrf})});}
+    catch {throw new Error('网络连接失败，请稍后重试。');}
+    let payload;try {payload=await response.json();}catch {payload={};}
+    if(!response.ok){if(response.status===401&&config.mode==='home'){location.assign(prefix+'/login');throw new Error('登录已过期。');}throw new Error(payload.error||payload.message||('请求失败（'+response.status+'）'));}
+    if(payload.csrf)csrf=payload.csrf;
+    return payload;
+  }
+  async function pending(button, work, errorId) {if(button?.disabled)return; if(button)button.disabled=true; if(errorId)$(errorId).textContent='';try {await work();}catch(error){if(errorId)$(errorId).textContent=message(error);else notify(message(error));}finally{if(button)button.disabled=false;}}
+  function authForm(id,path,errorId,read) {$(id).addEventListener('submit',event=>{event.preventDefault();const button=$(id).querySelector('button[type=submit],button:not([type])');pending(button,async()=>{const data=read();if(data.confirm!==undefined&&data.password!==data.confirm)throw new Error('两次输入的密码不一致。');await api(path,data);$(id).reset();location.assign(prefix+'/');},errorId);});}
+  if(config.mode==='setup') {if(!$('setupForm'))return;authForm('setupForm','/api/setup','setupError',()=>({username:$('setupUser').value.trim(),password:$('setupPass').value,confirm:$('setupConfirm').value,token:config.setupToken||''}));return;}
+  if(config.mode==='login') {authForm('loginForm','/api/login','loginError',()=>({username:$('loginUser').value.trim(),password:$('loginPass').value}));return;}
+  function schedule(site){if(site.plan==='daily')return '每天 '+site.daily_time;const minutes=Number(site.interval_minutes);return minutes%60===0?'每 '+minutes/60+' 小时':'每 '+minutes+' 分钟';}
+  function renderSites(){
+    const container=$('sites');container.replaceChildren();
+    for(const site of sites){
+      const card=el('div',undefined,'site'), head=el('div',undefined,'row between');
+      head.append(el('span',site.name,'site-name'),el('span',site.running?'抓取中':site.queued?'排队中':site.enabled?'已启用':'已暂停','status'+(site.running||site.queued?' busy':site.enabled?'':' off')));
+      card.append(head,el('div',site.url,'site-url'));
+      const meta=el('div',undefined,'site-meta');
+      [schedule(site),'Cookie '+(site.cookie_set?'已设置':'未设置'),'图片阈值 '+site.min_images+' 张'].forEach(text=>meta.append(el('span',text)));
+      card.append(meta,el('p',site.enabled?'下次：'+date(site.next_run):'自动抓取已暂停','help site-next'));
+      if(site.last_run)card.append(el('p','上次：'+date(typeof site.last_run==='object'?(site.last_run.finished_at||site.last_run.time):site.last_run),'help'));
+      const actions=el('div',undefined,'site-actions');
+      function action(text,callback,disabled=false,danger=false){const b=el('button',text,danger?'danger':'');b.type='button';b.disabled=disabled;b.addEventListener('click',()=>callback(b));actions.append(b);}
+      action('编辑',()=>editSite(site.id));
+      action(site.enabled?'暂停':'启用',b=>pending(b,async()=>{await api('/api/sites/save',{id:site.id,name:site.name,url:site.url,cookie:'',clear_cookie:false,enabled:!site.enabled,plan:site.plan,interval_minutes:site.interval_minutes,daily_time:site.daily_time,min_images:site.min_images});await refresh();notify(site.enabled?'已暂停，已有存档保留。':'已启用自动抓取。');}));
+      action(site.running?'抓取中':site.queued?'排队中':'立即抓取',b=>run(site.id,b),site.running||site.queued);
+      action('移除',()=>{removeId=site.id;$('removeText').textContent='停止监控「'+site.name+'」？';$('confirm').showModal();},false,true);
+      card.append(actions);container.append(card);
+    }
+    if(!sites.length)container.append(el('div','尚未添加网站。添加第一个论坛，开始自动存档。','empty'));
+  }
+  function updateFilter(){const value=$('filter').value;const options=new Map(sites.map(site=>[String(site.id),site.name]));for(const option of $('filter').options){if(option.value&&!options.has(option.value))options.set(option.value,option.textContent);} $('filter').replaceChildren(new Option('全部网站',''));for(const [id,name]of options)$('filter').add(new Option(name,id));$('filter').value=value;}
+  function updateStats(state){$('archiveCount').textContent=state.archives??0;$('diskCount').textContent=bytes(typeof state.disk==='object'?state.disk?.bytes:state.disk);$('diskCount').title=state.disk?.errors?'部分目录无法统计，磁盘占用不完整。':'存档及运行状态的实际磁盘占用';$('siteCount').replaceChildren(document.createTextNode(sites.length+' '),el('span','/ '+sites.filter(site=>site.enabled).length+' 个启用','small muted'));$('failed').replaceChildren(document.createTextNode(String(Array.isArray(state.failures)?state.failures.length:(state.failures??0))+' '),el('span','查看 →','small'));const running=sites.filter(site=>site.running),queued=sites.filter(site=>site.queued&&!site.running);$('runStatus').textContent=[running.length?'正在抓取：'+running.map(site=>site.name).join('、'):'',queued.length?'排队等待：'+queued.map(site=>site.name).join('、'):''].filter(Boolean).join(' · ')||'所有任务空闲';$('crawlAll').disabled=!sites.some(site=>site.enabled&&!site.running&&!site.queued);}
+  async function refresh(){if(refreshing)return;refreshing=true;try {const [data,state]=await Promise.all([api('/api/sites'),api('/api/hub/state')]);sites=data.sites||[];username=data.username||'';renderSites();updateFilter();updateStats(state);$('pageError').textContent='';}finally{refreshing=false;}}
+  async function loadPosts(){const serial=++listRequest;const size=Number($('pageSize').value);const query=new URLSearchParams({page:String(page),size:String(size),sort:ascending?'oldest':'newest',site:$('filter').value,q:$('search').value.trim()});try {const data=await api('/api/archives?'+query);if(serial!==listRequest)return;count=Number(data.count)||0;const pages=Math.max(1,Math.ceil(count/size));if(page>pages){page=pages;return loadPosts();}$('posts').replaceChildren();for(const row of data.rows||[]){const tr=el('tr'),td=el('td'),a=el('a',row.title,'post-title');a.href=prefix+'/post/'+encodeURIComponent(row.id);td.append(a);tr.append(td,el('td',row.site||'未知网站','muted small'),el('td',row.published_at||'未知','muted small'),el('td',typeof row.size==='string'?row.size:bytes(row.size),'muted small'));$('posts').append(tr);}if(!(data.rows||[]).length){const td=el('td',$('search').value||$('filter').value?'没有匹配的存档。':'还没有存档。添加网站后，按计划自动保存精华帖。','empty');td.colSpan=4;const tr=el('tr');tr.append(td);$('posts').append(tr);}$('shown').textContent=count?'共 '+count+' 条 · 显示 '+((page-1)*size+1)+'–'+Math.min(page*size,count):'共 0 条';$('pageNumber').textContent=page+' / '+pages;$('previousPage').disabled=page<=1;$('nextPage').disabled=page>=pages;$('pageError').textContent='';}catch(error){$('pageError').textContent=message(error);}}
+  function tab(name){for(const n of ['sites','account','about'])$(n+'Tab').hidden=n!==name;document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===name));if(name==='sites')backSites();}
+  function openSettings(name='sites'){$('accountForm').reset();$('accountName').value=username;$('accountError').textContent='';tab(name);$('settings').showModal();refresh().catch(error=>notify(message(error)));}
+  function backSites(){$('siteForm').hidden=true;$('siteList').hidden=false;$('siteCookie').value='';$('siteCookie').type='password';$('showCookie').textContent='显示';}
+  function planFields(){const daily=$('plan').value==='daily';$('dailyFields').hidden=!daily;$('intervalFields').hidden=daily;$('interval').disabled=daily;$('dailyTime').required=daily;}
+  function editSite(id=null){
+    editId=id;const site=sites.find(s=>String(s.id)===String(id));$('siteForm').reset();$('siteError').textContent='';$('siteList').hidden=true;$('siteForm').hidden=false;$('editorTitle').textContent=site?'编辑网站':'添加网站';$('siteName').value=site?.name||'';$('siteUrl').value=site?.url||'';$('siteCookie').value='';$('siteCookie').type='password';$('showCookie').textContent='显示';$('siteCookie').placeholder=site?.cookie_set?'已设置 · 留空保留，输入以替换':'无需登录可留空';$('cookieHelp').textContent=site?.cookie_set?'现有 Cookie 不回显。留空保留，勾选下方可清除。':'仅用于此网站的请求；保存后不会回显。';$('plan').value=site?.plan||'interval';const minutes=Number(site?.interval_minutes||360);$('interval').value=minutes%60===0?minutes/60:minutes;$('unit').value=minutes%60===0?'hour':'minute';$('dailyTime').value=site?.daily_time||'03:00';$('threshold').value=site?.min_images??5;$('enabled').checked=site?.enabled??true;$('urlNotice').hidden=!site;$('siteTimezone').textContent=site?.timezone||sites[0]?.timezone||'UTC';$('clearCookieRow')?.remove();if(site?.cookie_set){const label=el('label',undefined,'switch-label small');label.id='clearCookieRow';const checkbox=el('input');checkbox.type='checkbox';checkbox.id='clearCookie';label.append(checkbox,document.createTextNode('清除此网站的 Cookie'));$('cookieHelp').after(label);}planFields();$('siteName').focus();
+  }
+  async function run(id,button){await pending(button,async()=>{const result=await api('/api/sites/run',{id});notify(result.message||'抓取任务已提交。');await refresh();});}
+  $('openSettings').addEventListener('click',()=>openSettings());$('openAbout').addEventListener('click',()=>openSettings('about'));$('closeSettings').addEventListener('click',()=>$('settings').close());$('settings').addEventListener('close',()=>{backSites();$('accountForm').reset();});document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>tab(b.dataset.tab)));
+  $('addSite').addEventListener('click',()=>editSite());$('backSites').addEventListener('click',backSites);$('cancelEdit').addEventListener('click',backSites);$('plan').addEventListener('change',planFields);$('showCookie').addEventListener('click',()=>{const show=$('siteCookie').type==='password';$('siteCookie').type=show?'text':'password';$('showCookie').textContent=show?'隐藏':'显示';});
+  $('siteForm').addEventListener('submit',event=>{event.preventDefault();pending($('siteForm').querySelector('button:not([type])'),async()=>{let url;try {url=new URL($('siteUrl').value);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw new Error();}catch {throw new Error('请输入不含账号密码的 HTTP 或 HTTPS 地址。');}const data={name:$('siteName').value.trim(),url:url.href,cookie:$('siteCookie').value,clear_cookie:Boolean($('clearCookie')?.checked),enabled:$('enabled').checked,plan:$('plan').value,interval_minutes:Number($('interval').value)*($('unit').value==='hour'?60:1),daily_time:$('dailyTime').value,min_images:Number($('threshold').value)};if(editId!==null)data.id=editId;await api('/api/sites/save',data);$('siteCookie').value='';backSites();await refresh();await loadPosts();notify('网站设置已保存。');},'siteError');});
+  $('cancelRemove').addEventListener('click',()=>$('confirm').close());$('doRemove').addEventListener('click',()=>pending($('doRemove'),async()=>{await api('/api/sites/delete',{id:removeId});$('confirm').close();await refresh();await loadPosts();notify('监控已移除，已有存档保留。');}));
+  $('accountForm').addEventListener('submit',event=>{event.preventDefault();pending($('accountForm').querySelector('button'),async()=>{if($('newPass').value!==$('newConfirm').value)throw new Error('两次输入的新密码不一致。');await api('/api/account',{username:$('accountName').value.trim(),current_password:$('currentPass').value,password:$('newPass').value,confirm:$('newConfirm').value});$('accountForm').reset();location.assign(prefix+'/');},'accountError');});
+  $('logout').addEventListener('click',()=>pending($('logout'),async()=>{await api('/api/logout',{});location.assign(prefix+'/login');}));
+  $('filter').addEventListener('change',()=>{page=1;loadPosts();});$('search').addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{page=1;loadPosts();},250);});$('sort').addEventListener('click',()=>{ascending=!ascending;page=1;$('sort').textContent='发帖时间 '+(ascending?'↑':'↓');loadPosts();});$('pageSize').addEventListener('change',()=>{page=1;loadPosts();});$('previousPage').addEventListener('click',()=>{if(page>1){page--;loadPosts();}});$('nextPage').addEventListener('click',()=>{page++;loadPosts();});$('crawlAll').addEventListener('click',()=>run('all',$('crawlAll')));
+  function retryForm(path,item){const form=el('form');form.method='post';form.action=path.startsWith(prefix+'/')?path:prefix+path;const hidden=el('input');hidden.type='hidden';hidden.name='csrf';hidden.value=csrf;form.append(hidden);const button=el('button',item?'重试':'重试所有','primary');button.type='submit';form.append(button);if(!item)form.addEventListener('submit',event=>{event.preventDefault();pending(button,async()=>{const result=await api('/api/failures/retry-all',{});$('failuresDialog').close();notify(result.message||'全部重试任务已提交。');await refresh();});});return form;}
+  $('closeFailures').addEventListener('click',()=>$('failuresDialog').close());$('failed').addEventListener('click',async()=>{$('failuresDialog').showModal();$('failureError').textContent='';$('failureRows').replaceChildren();$('retryAllWrap').replaceChildren();try {const payload=await api('/api/failures');const items=Array.isArray(payload)?payload:payload.items||[];if(items.length)$('retryAllWrap').append(retryForm('/api/failures/retry-all'));for(const item of items){const tr=el('tr'),td=el('td'),link=el('a',item.title,'failure-link');try {const url=new URL(item.url);if(['http:','https:'].includes(url.protocol)){link.href=url.href;link.target='_blank';link.rel='noreferrer noopener';}}catch {}td.append(link);const action=el('td');action.append(retryForm(item.action||(item.kind==='images'?'/api/post/'+encodeURIComponent(item.id)+'/retry-images':'/api/failures/post/'+encodeURIComponent(item.id)+'/retry'),item));tr.append(td,el('td',item.reason),action);$('failureRows').append(tr);}if(!items.length){const td=el('td','没有待重试的帖子。','empty');td.colSpan=3;const tr=el('tr');tr.append(td);$('failureRows').append(tr);}}catch(error){$('failureError').textContent=message(error);}});
+  if('serviceWorker' in navigator)navigator.serviceWorker.register(prefix+'/sw.js',{scope:prefix+'/'}).catch(()=>{});
+  Promise.all([refresh(),loadPosts()]).catch(error=>$('pageError').textContent=message(error));
+  setInterval(async()=>{if(document.hidden)return;try {await refresh();if(!sites.some(site=>site.running))await loadPosts();}catch(error){$('pageError').textContent=message(error);}},5000);
+})();
+'''
+
+def hub_page(prefix, csrf, setup=False, login=False, setup_token=''):
+    """Authenticated management UI; all live data is supplied by JSON endpoints."""
+    mode = 'setup' if setup else 'login' if login else 'home'
+    body = HUB_BODY
+    for view in ('setup', 'login', 'home'):
+        if view == 'home':
+            body = body.replace('<main id="home" hidden>', '<main id="home"'+(' hidden' if view != mode else '')+'>')
+        else:
+            old = '<section id="'+view+'" class="auth"'+(' hidden' if view == 'login' else '')+'>'
+            body = body.replace(old, '<section id="'+view+'" class="auth"'+(' hidden' if view != mode else '')+'>')
+    if setup and not setup_token:
+        start = body.index('<form id="setupForm">')
+        end = body.index('</form>', start)+len('</form>')
+        body = body[:start]+'<div class="notice">请从服务器终端获取一次性初始化链接，然后使用该链接创建管理员账户。</div>'+body[end:]
+    esc = lambda value: html.escape(str(value), quote=True)
+    title = '首次初始化' if setup else '登录' if login else '你的存档'
+    return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<meta name="theme-color" content="#236750"><title>'+title+' · 存档</title>'
+            '<link rel="stylesheet" href="'+esc(prefix)+'/hub.css">'
+            '<link rel="manifest" href="'+esc(prefix)+'/manifest.webmanifest">'
+            '<link rel="icon" href="'+esc(prefix)+'/icon.svg">'
+            '<script src="'+esc(prefix)+'/hub.js" defer></script></head>'
+            '<body data-mode="'+mode+'" data-prefix="'+esc(prefix)+'" data-csrf="'+esc(csrf)+'"'
+            ' data-setup-token="'+esc(setup_token)+'">'+body+'</body></html>').encode('utf-8')
+
+def make_hub_server(config):
+    from http.cookies import SimpleCookie
+    hub=Hub(config);prefix=config.web_base_path
+    base_config=replace(config,managed=False,web_host='127.0.0.1',web_token_file=None)
+    Base=make_web_server(base_config,handler_only=True,shared_disks=hub.disks)
+    cookie_name='da_'+hashlib.sha256(prefix.encode()).hexdigest()[:12]
+
+    class Handler(Base):
+        def json(self,value,status=200,extra=None):
+            self.send_data(json.dumps(value,ensure_ascii=False).encode(),'application/json; charset=utf-8',status,extra)
+
+        def cookie(self,raw,clear=False):
+            return cookie_name+'='+raw+'; Path='+prefix+'/; HttpOnly; SameSite=Strict; Max-Age='+('0' if clear else '43200')+('; Secure' if config.secure_cookie else '')
+
+        def get_session(self,create=False):
+            try:
+                jar=SimpleCookie();jar.load(self.headers.get('Cookie',''))
+                raw=jar[cookie_name].value if cookie_name in jar else ''
+                session=hub.session(raw)
+            except (ValueError,KeyError):raw,session='',None
+            extra={}
+            if not session and create:
+                raw,session=hub.new_session();extra={'Set-Cookie':self.cookie(raw)}
+            self.hub_session=session
+            return raw,session,extra
+
+        def authenticated(self):
+            return bool(getattr(self,'hub_session',None) and self.hub_session['authenticated'])
+
+        def do_HEAD(self):self.do_GET()
+
+        def do_GET(self):
+            try:self.hub_get()
+            except (ArchiveError,sqlite3.Error,OSError,ValueError) as error:
+                LOG.warning('hub_read_failed type=%s',type(error).__name__)
+                self.json({'error':'本地数据暂不可用，请查看服务器日志'},503)
+
+        def hub_get(self):
+            parts=urlsplit(self.path)
+            if prefix and parts.path==prefix:
+                return self.send_data(b'','text/plain',308,{'Location':prefix+'/'})
+            if prefix and not parts.path.startswith(prefix+'/'):
+                return self.send_data(b'Not found','text/plain',404)
+            path=parts.path[len(prefix):] if prefix else parts.path
+            # Static shell assets are neutral and contain no user data.
+            if path=='/hub.css':return self.send_data(HUB_STYLE.encode(),'text/css; charset=utf-8')
+            if path=='/hub.js':return self.send_data(HUB_JS.encode(),'text/javascript; charset=utf-8')
+            if path in {'/icon.svg','/manifest.webmanifest','/sw.js','/offline'}:
+                delegate=object.__new__(Base);delegate.__dict__=self.__dict__;return Base.route(delegate)
+            raw,session,extra=self.get_session(create=path in {'/','/login','/setup'})
+            if path in {'/','/login','/setup'}:
+                ready=hub.initialized()
+                if not ready:
+                    token=parse_qs(parts.query).get('token',[''])[0]
+                    valid=path=='/setup' and hub.setup_valid(token)
+                    return self.send_data(hub_page(prefix,session['csrf'],setup=True,setup_token=token if valid else ''),extra=extra)
+                if path=='/setup':return self.send_data(b'','text/plain',303,dict(extra,Location=prefix+'/'))
+                return self.send_data(hub_page(prefix,session['csrf'],login=not self.authenticated()),extra=extra)
+            if not self.authenticated():
+                if path.startswith('/api/'):return self.json({'error':'请先登录'},401)
+                return self.send_data(b'','text/plain',303,{'Location':prefix+'/login'})
+            if path=='/api/sites':
+                with hub.db() as db:username=db.execute('SELECT username FROM admin').fetchone()[0]
+                return self.json(dict(sites=hub.public_sites(),csrf=session['csrf'],username=username))
+            if path in {'/api/hub/state','/api/debug/state'}:
+                state=hub.snapshot();state.pop('rows',None);state.pop('failure_items',None)
+                state.update(disk=hub.disks.snapshot())
+                return self.json(state)
+            if path=='/api/failures':return self.json(hub.snapshot()['failure_items'])
+            if path=='/api/disk':return self.json(hub.disks.snapshot())
+            if path=='/api/archives':
+                q=parse_qs(parts.query)
+                try:
+                    page=int(q.get('page',['1'])[0]);size=int(q.get('size',['20'])[0]);site=q.get('site',[''])[0];search=q.get('q',[''])[0]
+                    if page<1 or size not in {20,50,100} or len(search)>200:raise ValueError()
+                    rows=hub.snapshot()['rows']
+                    rows=[r for r in rows if (not site or str(r['site_id'])==site) and search.casefold() in r['title'].casefold()]
+                    sort=q.get('sort',['newest'])[0]
+                    if sort not in {'newest','oldest','published_desc','published_asc','archived_desc'}:raise ValueError()
+                    ascending=sort in {'oldest','published_asc'}
+                    if sort=='archived_desc':rows.sort(key=lambda r:(r['archived_at'],r['id']),reverse=True)
+                    else:
+                        known=[r for r in rows if r['published_at']];unknown=[r for r in rows if not r['published_at']]
+                        known.sort(key=lambda r:(r['published_at'],r['id']),reverse=not ascending);rows=known+unknown
+                    return self.json(dict(count=len(rows),rows=rows[(page-1)*size:page*size]))
+                except ValueError:return self.json({'error':'无效的列表选项'},400)
+            return self.delegate(path,parts.query,False)
+
+        def delegate(self,path,query,post):
+            match=re.fullmatch(r'/post/(\d+)-(\d+)(/delete)?',path)
+            if match:path='/s/'+match[1]+'/post/'+match[2]+(match[3] or '')
+            match=re.fullmatch(r'/s/(\d+)(/.*)',path)
+            if not match:return self.send_data(b'Not found','text/plain',404)
+            site=hub.site(int(match[1]));c=hub.site_config(site)
+            if match[2]=='/':return self.send_data(b'','text/plain',303,{'Location':prefix+'/?site='+str(site['id'])})
+            if not c.db_path.exists():return self.send_data(b'Archive not found','text/plain',404)
+            handler=make_web_server(c,handler_only=True,session_csrf=self.hub_session['csrf'],shared_disks=hub.disks,shared_manual=HubManual(hub,site['id']))
+            self.path=c.web_base_path+match[2]+('?' + query if query else '')
+            delegate=object.__new__(handler);delegate.__dict__=self.__dict__
+            return handler.do_POST(delegate) if post else handler.route(delegate)
+
+        def do_POST(self):
+            self.close_connection=True
+            try:self.hub_post()
+            except ArchiveError as error:self.json({'error':str(error)},400)
+            except (sqlite3.Error,OSError,ValueError,TypeError):
+                LOG.warning('hub_write_failed');self.json({'error':'操作未完成，请检查输入或服务器日志'},503)
+
+        def hub_post(self):
+            if prefix and not self.path.startswith(prefix+'/'):return self.json({'error':'Not found'},404)
+            path=self.path[len(prefix):] if prefix else self.path
+            raw,session,_=self.get_session()
+            public=path in {'/api/setup','/api/login'}
+            if not session or (not public and not session['authenticated']):return self.json({'error':'请先登录'},401)
+            origin=self.headers.get('Origin')
+            try:
+                parsed=urlsplit(origin) if origin else None
+                valid=not parsed or parsed.scheme in {'http','https'} and parsed.netloc==self.headers.get('Host') and not parsed.path and not parsed.query and not parsed.fragment and not parsed.username
+            except ValueError:valid=False
+            if not valid or self.headers.get('Sec-Fetch-Site','') not in {'','same-origin','none'}:return self.json({'error':'请求来源不允许'},403)
+            if path.startswith('/s/'):
+                return self.delegate(path,'',True)
+            if self.headers.get('Transfer-Encoding'):return self.json({'error':'不支持分块请求'},400)
+            try:length=int(self.headers.get('Content-Length','-1'))
+            except ValueError:length=-1
+            if not 0<length<=32768 or self.headers.get('Content-Type','').split(';')[0]!='application/json':return self.json({'error':'请求格式或大小错误'},400)
+            self.connection.settimeout(5)
+            try:
+                body=self.rfile.read(length)
+                if len(body)!=length:raise ValueError()
+                values=json.loads(body.decode('utf-8'))
+                if not isinstance(values,dict):raise ValueError()
+            except (ValueError,UnicodeError,OSError):return self.json({'error':'无效 JSON'},400)
+            csrf=values.get('csrf','')
+            if not isinstance(csrf,str) or not hmac.compare_digest(csrf.encode(),session['csrf'].encode()):return self.json({'error':'会话验证已失效，请刷新页面'},403)
+            if path=='/api/setup':
+                hub.create_admin(values.get('token',''),values.get('username'),values.get('password'),values.get('confirm'))
+                raw,new=hub.new_session(True)
+                return self.json({'ok':True,'csrf':new['csrf']},extra={'Set-Cookie':self.cookie(raw)})
+            if path=='/api/login':
+                raw,new=hub.login(values.get('username'),values.get('password'),self.client_address[0],session['hash'])
+                return self.json({'ok':True,'csrf':new['csrf']},extra={'Set-Cookie':self.cookie(raw)})
+            if path=='/api/logout':
+                with hub.db() as db:db.execute('DELETE FROM sessions WHERE hash=?',(session['hash'],))
+                return self.json({'ok':True},extra={'Set-Cookie':self.cookie('',True)})
+            if path=='/api/account':
+                hub.update_account(session['hash'],values.get('username'),values.get('current_password'),values.get('password'),values.get('confirm'))
+                return self.json({'ok':True,'csrf':hub.session(raw)['csrf']})
+            if path=='/api/sites/save':return self.json({'ok':True,'id':hub.save_site(values)})
+            if path=='/api/sites/delete':
+                hub.remove_site(values.get('id'));return self.json({'ok':True})
+            if path in {'/api/sites/run','/api/failures/retry-all'}:
+                target=values.get('id','all');accepted=[];busy=[]
+                if target!='all' and (type(target)is not int or target<1):raise ArchiveError('无效的网站 ID')
+                sites=hub.sites() if target=='all' else [hub.site(target)]
+                for site in sites:
+                    if target=='all' and (not site['enabled'] or site['removed']):continue
+                    try:
+                        if path=='/api/failures/retry-all':
+                            c=hub.site_config(site)
+                            if not c.db_path.exists():continue
+                            with readonly_db(c) as db:items=failure_items(db,c)
+                            if not items:continue
+                            hub.enqueue(site['id'],'failures',items=items) if target=='all' else hub.start(site['id'],'failures',items=items)
+                        elif target=='all':hub.enqueue(site['id'])
+                        else:hub.start(site['id'])
+                        accepted.append(site['id'])
+                    except ArchiveError:busy.append(site['id'])
+                return self.json({'ok':bool(accepted),'accepted':accepted,'busy':busy,'message':f'已提交 {len(accepted)} 个网站任务'+(f'，{len(busy)} 个忙碌或冲突未提交' if busy else ''),'error':'部分任务忙碌，请稍后重试' if busy else '没有可执行的任务'},202 if accepted else 409)
+            return self.json({'error':'Not found'},404)
+
+    class Server(ThreadingHTTPServer):
+        daemon_threads=True;allow_reuse_address=True
+        if ':' in config.web_host:address_family=socket.AF_INET6
+        def server_close(self):
+            hub.close();super().server_close()
+    try:server=Server((config.web_host,config.web_port),Handler)
+    except BaseException:hub.close();raise
+    server.hub=hub
+    hub.background()
+    return server
 
 
 # systemd integration is embedded below; no external runtime modules are needed.
@@ -2724,7 +3433,7 @@ def unit_path(value: str) -> str:
 
 
 def build_units(config_path: Path, script_path: Path, python_path: str,
-                run_user: str, calendar: str, web_enabled: bool) -> dict[str, str]:
+                run_user: str, calendar: str, web_enabled: bool, managed: bool = False) -> dict[str, str]:
     """Generate unit files without making any system changes."""
     if not re.fullmatch(r'[a-z_][a-z0-9_-]*[$]?', run_user) or run_user == 'root':
         raise ValueError('service user must be an ordinary, non-root system username')
@@ -2769,6 +3478,9 @@ def build_units(config_path: Path, script_path: Path, python_path: str,
             'After=network.target\n\n[Service]\nType=exec\n' + common +
             f'ExecStart={command} "--serve"\nRestart=on-failure\nRestartSec=5s\n\n'
             '[Install]\nWantedBy=multi-user.target\n')
+    if managed:
+        files.pop('discuz-archive.timer')
+        files['discuz-archive.service'] = (f'{UNIT_MARKER}\n[Unit]\nDescription=Discuz multi-site scheduler\nWants=network-online.target\nAfter=network-online.target\n\n[Service]\nType=exec\n'+common+f'ExecStart={command} \"--scheduler\"\nRestart=on-failure\nRestartSec=5s\n\n[Install]\nWantedBy=multi-user.target\n')
     return files
 
 
@@ -3010,7 +3722,7 @@ def install_service(config, config_path: Path, *, uninstall: bool = False,
     script_path = Path(__file__).resolve()
     python_path = str(Path(sys.executable).resolve())
     units = None if uninstall else build_units(config_path, script_path, python_path, user,
-                                               config.schedule, config.web_enabled)
+                                               config.schedule, config.web_enabled, getattr(config,'managed',False))
     if dry_run:
         for name, content in units.items():
             print(f'### {name}\n{content}')
@@ -3028,6 +3740,7 @@ def install_service(config, config_path: Path, *, uninstall: bool = False,
             if name in existing:
                 _systemctl('disable', '--now', name)
         if 'discuz-archive.service' in existing:
+            _systemctl('disable', '--now', 'discuz-archive.service')
             _systemctl('stop', 'discuz-archive.service')
         if 'discuz-archive.timer' in existing:
             _systemctl('clean', '--what=state', 'discuz-archive.timer', required=False)
@@ -3040,8 +3753,8 @@ def install_service(config, config_path: Path, *, uninstall: bool = False,
     _ensure_service_access(config, config_path, script_path, python_path, user)
     analyze = shutil.which('systemd-analyze')
     if analyze:
-        result = subprocess.run([analyze, 'calendar', config.schedule], capture_output=True, timeout=15)
-        if result.returncode:
+        result = subprocess.run([analyze, 'calendar', config.schedule], capture_output=True, timeout=15) if not getattr(config,'managed',False) else None
+        if result and result.returncode:
             raise RuntimeError('Invalid systemd schedule; check schedule with systemd-analyze calendar')
         with tempfile.TemporaryDirectory(prefix='discuz-unit-check-') as temporary:
             check_paths = []
@@ -3068,12 +3781,18 @@ def install_service(config, config_path: Path, *, uninstall: bool = False,
     for name, content in units.items():
         _write_unit(UNIT_DIRECTORY / name, content)
     _systemctl('daemon-reload')
-    _systemctl('enable', '--now', 'discuz-archive.timer')
-    # restart applies a changed calendar to an already enabled timer as well.
-    _systemctl('restart', 'discuz-archive.timer')
+    if getattr(config,'managed',False):
+        if 'discuz-archive.timer' in existing:
+            _systemctl('disable','discuz-archive.timer')
+            existing['discuz-archive.timer'].unlink()
+            _systemctl('daemon-reload')
+        _systemctl('enable','--now','discuz-archive.service')
+    else:
+        _systemctl('enable', '--now', 'discuz-archive.timer')
+        _systemctl('restart', 'discuz-archive.timer')
     if config.web_enabled:
         _systemctl('enable', '--now', 'discuz-archive-web.service')
-    print(f'Installed daily archive timer and optional reader as {user}.')
+    print(f'Installed '+('multi-site scheduler and reader' if getattr(config,'managed',False) else 'daily archive timer and optional reader')+f' as {user}.')
 
 
 if __name__ == "__main__":

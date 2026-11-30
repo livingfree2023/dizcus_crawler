@@ -21,4 +21,8 @@
 - 既有VPS更新与数据库迁移SOP：`.skills/deploy/SKILL.md`（仅用户授权后应用）。
 - 旧档重扫及首楼失效永久跳过：`specs/2026-11-29-legacy-rescan/`。
 - 无首楼错误永久跳过：`specs/2026-11-29-no-main-terminal/`。
-- 同页安全阅读、单帖占用与确认删除：`specs/2026-11-29-inline-reader-delete/`（当前特性）。
+- 同页安全阅读、单帖占用与确认删除：`specs/2026-11-29-inline-reader-delete/`。
+
+- 多站/首次初始化交互原型：`specs/2026-11-29-multisite-prototype/`（已确认原型，入口`docs/prototype/multisite.html`）。
+
+- 当前2.0完整开发：`specs/2026-11-30-multisite/`；单脚本管理模式无[forum]，每站独立状态，fresh部署SOP见`.skills/deploy/SKILL.md`。

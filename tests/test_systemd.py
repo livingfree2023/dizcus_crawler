@@ -305,3 +305,31 @@ class ServiceAccessTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ManagedInstallerTests(unittest.TestCase):
+    setUp = InstallerLifecycleTests.setUp
+    record = InstallerLifecycleTests.record
+    install = InstallerLifecycleTests.install
+
+    def test_managed_installs_two_services_no_timer_and_uninstalls(self):
+        self.config.managed = True
+        self.install()
+        self.assertEqual({p.name for p in self.units.iterdir()}, {'discuz-archive.service','discuz-archive-web.service'})
+        unit=(self.units/'discuz-archive.service').read_text()
+        self.assertIn('"--scheduler"',unit)
+        self.assertIn('Type=exec',unit)
+        self.assertIn('Restart=on-failure',unit)
+        self.assertIn((('enable','--now','discuz-archive.service'),{}),self.calls)
+        self.install(uninstall=True)
+        self.assertFalse(list(self.units.iterdir()))
+        self.assertIn((('disable','--now','discuz-archive.service'),{}),self.calls)
+        self.assertEqual(self.saved.read_text(),'first archived version')
+
+    def test_switch_to_managed_removes_old_timer(self):
+        self.install()
+        self.config.managed=True
+        self.install()
+        self.assertFalse((self.units/'discuz-archive.timer').exists())
+        self.assertIn((('disable','discuz-archive.timer'),{}),self.calls)
+        self.assertNotIn('OnCalendar=',(self.units/'discuz-archive.service').read_text())
