@@ -359,6 +359,8 @@ class HubHTTPTests(unittest.TestCase):
             self.assertEqual(status,200)
             self.assertIn('; Secure',headers['Set-Cookie'])
             self.assertNotIn(b'photo.example.com',body)
+            _, page_headers, _ = self.request(server, '/')
+            self.assertIn("style-src 'self' 'unsafe-inline'", page_headers['Content-Security-Policy'])
             for route,mime in (('/hub.css','text/css'),('/hub.js','text/javascript'),
                 ('/icon.svg','image/svg+xml'),('/manifest.webmanifest','application/manifest+json'),
                 ('/sw.js','text/javascript')):

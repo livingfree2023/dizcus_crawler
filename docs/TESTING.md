@@ -63,3 +63,5 @@ HTTP 测试需要绑定本地回环端口；受限环境需授权。没有 pip �
 1.9.0生产只读验证：备份后schema7迁移，510存档/209阈值跳过/0待提交保持；Web及timer active，Tunnel HTTPS未认证401、认证首页/API200、帖子HEAD inline200及禁止frame、删除确认GET200；deleted/pending_deletions均0。未对真实存档执行删除测试，未触发源站抓取。
 
 2.0多站管理：Python默认完整197项通过（65.778秒）；Python3.12核心/HTTP/管理安装30项通过（11.094秒），最终排队状态及部分提交提示调整后同30项再通过（10.763秒），外链JS node --check通过。新增核心19项、HTTP9项、managed安装2项，覆盖唯一初始化/登录限速/会话轮换过期撤销/改密登录竞态、Cookie隐私与跨源隔离、多站同tid、独立UTC计划、全局2槽+站内锁、三站持久排队与中断保留、设置移除保留档案、站点路由阅读/原下载/确认删除/仅失败图片补回。浏览器真实临时HTTP实例已完成开户→保存暂停网站→退出→重登录，无控制台脚本错误，截图multisite-live-settings.jpg；非生产用户，已停止并清理临时实例。目标全新部署待记录。
+
+2.0最终视觉核验修复：同源外链CSS需要页面CSP style-src self，增加真实HTTP响应头回归。浏览器计算样式确认body rgb(246,247,249)、dialog圆角16px、styleSheets=1，更新真实界面截图。修复后完整197项再次通过（65.808秒）。目标系统Python3.12服务账号新增核心/HTTP28项已通过（20.239秒）；私有备份后全新实例admin/sites/run_queue/HTML均0、Web与scheduler active、旧timer移除，公网初始化提示/私有表单/JS/CSS/PWA200，未认证业务API401。最终CSS补丁公网复核待记录。

@@ -2333,7 +2333,7 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
         def send_headers(self,status=200,mime='text/html; charset=utf-8',length=None,extra=None):
             headers = {'Content-Type':mime,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
                        'Referrer-Policy':'same-origin','X-Frame-Options':'DENY',
-                       'Content-Security-Policy':CSP.replace("form-action 'none'", "form-action 'self'")+"; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; frame-src 'none'; img-src-elem 'self' data:"}
+                       'Content-Security-Policy':CSP.replace("style-src 'unsafe-inline'", "style-src 'self' 'unsafe-inline'").replace("form-action 'none'", "form-action 'self'")+"; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; frame-src 'none'; img-src-elem 'self' data:"}
             if length is not None:
                 headers['Content-Length'] = str(length)
             headers.update(extra or {})

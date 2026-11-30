@@ -11,3 +11,11 @@
 Web统一本地存档列表、站点过滤/查询/日期排序/20/50/100分页，保留原帖、流式正文、增量补图、失败面板、磁盘和删除确认。列表与诊断后台5秒快照，磁盘60秒后台统计，不回源。
 
 验证：单元密码/计划/输入/Cookie隔离；模块SQLite唯一初始化/会话撤销/限速/任务计划及锁/配置持久化/站点身份隔离；真实localhostHTTP完整初始化登录设置、两站实际中性抓取/去重/并发、已有阅读补图删除回归、systemd生成与真实Ubuntu安装。公网仅验证未初始化入口与静态资源，不创建用户真实管理员；一次性链接交给用户完成初始化。
+
+## 管理接口契约
+
+所有路由带web.base_path。GET /api/sites返回sites（公开字段、cookie_set、queued/running/progress）、csrf和username；GET /api/hub/state及/api/debug/state返回聚合计数与磁盘快照；GET /api/archives接page/size(20/50/100)/sort(newest/oldest/archived_desc)/site/q，返回count和rows，row.id为site-local；GET /api/failures返回带站点action的队列快照。站点Cookie不回显。
+
+JSON POST上限32KiB，均含csrf：/api/setup需token/username/password/confirm，/api/login需username/password，/api/logout撤销当前；/api/account需username/current_password/password/confirm。/api/sites/save需name/url/cookie/clear_cookie/enabled/plan/interval_minutes/daily_time/min_images，可选id；/api/sites/delete需id，逻辑移除；/api/sites/run需id或all；/api/failures/retry-all跨站入队。任务返回202及accepted/busy/message，无可执行返回409；其他输入400、未登录401、CSRF/Origin403。账户创建及登录旋转session cookie。
+
+/post/site-local映射/s/site/post/local；站内阅读/下载/补图/删除继续既有接口、URLencoded csrf/confirm和站内锁，CSRF使用当前登录session。暂停仅关闭自动抓取，单站手动仍允许；移除不能新抓取，已有阅读及补图保留。初始化token与管理员为空时无源站请求。
