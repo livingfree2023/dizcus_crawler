@@ -76,7 +76,7 @@ GET `/api/crawl/state` 只读本地进度与flock状态；即使Web PID仍活着
 
 POST /api/post/{archive_id}/retry-images补齐失败图片；POST /api/failures/post/{failure_id}/retry重试未存档帖子；POST /api/failures/retry-all处理持久化队列快照。均使用现有Basic/进程CSRF/Origin/Fetch-Site验证及1KiB请求体上限，不接受目标URL或命令；与定时抓取共用flock。GET /api/failures、/api/disk及/api/debug/state只读本地数据。
 
-/post/id提供原帖链接、失败计数、操作表单及sandbox iframe；?raw=1流式显示正文，?download=1下载原始完整HTML。旧PM误提取仅对阅读时的首部meta文本过滤，下载及磁盘原件字节不变。新提取跳过PM作者链接。补图有效摘要/崩溃协议见DATABASE。
+/post/id提供原帖链接、失败计数、操作表单及流式同页正文。InlineArchiveParser按白名单重新输出存档内容，去除head/脚本/表单/事件/外部媒体，旧首h1去重、后续h1降h2，ID前缀隔离；仅允许内嵌安全图片和显式HTTP超链接。来源原CSS不进入控制区。?raw=1兼容sandbox原始阅读，?download=1下载原始完整HTML。旧PM误提取仅对阅读时的首部meta文本过滤，下载及磁盘原件字节不变。新提取跳过PM作者链接。补图有效摘要/崩溃协议见DATABASE。
 
 DiskStats仅后台遍历output和数据库父目录，每分钟更新内存快照；用inode去重硬链接及重叠根目录，忽略symlink，以st_blocks统计实际分配字节，错误标记不完整。页面和诊断不阻塞目录扫描、不访问外部服务。失败弹窗展示未解决帖级问题，独立于单次运行failed统计。
 
@@ -85,3 +85,9 @@ DiskStats仅后台遍历output和数据库父目录，每分钟更新内存快�
 鉴权POST /api/post/id/rescan-images只允许无清单旧档，沿用CSRF/Origin/flock；bootstrap_legacy_images只提取当前首楼候选URL，共用广告/附件过滤。先以journal发布legacy清单与旧图hash、补图区，再复用repair_images比对内容；旧文不重写，新图集中追加。清单已有则409，失效终态410，移走文件404。
 
 ThreadUnavailable为ArchiveError子类，显式非首楼响应和用户指定的无首楼确切错误在抓取/单帖重试/旧档扫描中转为持久终态，不进入失败统计或重试队列。只读诊断增加unavailable计数。数据库契约见DATABASE。
+
+## 同页流式视图与本地删除
+
+读取使用O_NOFOLLOW/O_NONBLOCK并验证regular file，避免软链和FIFO阻塞。正文UTF8增量解码、128KiB有界读取，单个未完成tag受图片配置上限约束；HTTP连接关闭分帧，不为Content-Length整体读入大文件。首部可信壳提供唯一标题和控件，页面无iframe、无固定高度内层滚动。单帖fstat展示实际分配块与逻辑大小；所有变换仅作用HTTP响应，原文件/下载摘要不变。
+
+GET /post/id/delete只展示确认；鉴权POST /api/post/id/delete额外要求confirm=delete及CSRF/Origin，持crawl_lock。删除记录先提交，再校验inode并unlink/fsync，最后完成标志；恢复只处理本地文件，不联网。失败或替换文件不误删、日志留待处理；既有archives不可变，known仍直接跳过。删除后所有读取/补图入口410，首页和失败队列隐藏；诊断deleted/pending_deletions可核对。禁止用真实生产档案验证删除。

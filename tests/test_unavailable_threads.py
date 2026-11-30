@@ -104,7 +104,7 @@ class UnavailableTests(unittest.TestCase):
             db.execute('PRAGMA user_version=5')
         store=a.Store(self.config)
         try:
-            self.assertEqual(store.db.execute('PRAGMA user_version').fetchone()[0],6)
+            self.assertEqual(store.db.execute('PRAGMA user_version').fetchone()[0],7)
             self.assertTrue(store.unavailable('101'))
             self.assertFalse(store.unavailable('102'))
             self.assertTrue(store.unavailable('103'))

@@ -8,7 +8,7 @@
 - schema v2 引入 `rejected`，保存 forum_key、tid、available_images、min_images、reason、rejected_at；不保存被跳过帖子的正文或图片。旧库在下次抓取持锁后事务升级，原成功记录、待完成记录和身份原样保留。
 - 标题不能充当唯一键；同名帖子可能不同，已归档帖标题也可能在源站变更。
 
-schema v3 引入 `archive_dates` 侧表，以 forum_key+tid 关联成功记录，保存规范化的原始发帖时间。日期与成功记录同事务提交且禁止更新/删除；已准备的 HTML 元数据可用于崩溃恢复。旧记录不回填，不改写原 HTML。只读服务兼容旧库。当前schema v6：v4加入image_manifests（首次及当前失败清单）、image_versions（只追加的有效文件摘要）、image_jobs（待发布补图恢复记录）；v5加入crawl_failures可重试队列，v6加入不可变unavailable_threads（forum_key、tid、reason、marked_at），表示用户指定的首楼失效终态。旧库在持锁写任务中事务迁移，不重抓或回填旧内容。
+schema v3 引入 `archive_dates` 侧表，以 forum_key+tid 关联成功记录，保存规范化的原始发帖时间。日期与成功记录同事务提交且禁止更新/删除；已准备的 HTML 元数据可用于崩溃恢复。旧记录不回填，不改写原 HTML。只读服务兼容旧库。当前schema v7：v4加入image_manifests（首次及当前失败清单）、image_versions（只追加的有效文件摘要）、image_jobs（待发布补图恢复记录）；v5加入crawl_failures可重试队列，v6加入不可变unavailable_threads（forum_key、tid、reason、marked_at），表示用户指定的首楼失效终态。旧库在持锁写任务中事务迁移，不重抓或回填旧内容。
 
 ## 不可更新规则
 
@@ -55,3 +55,11 @@ crawl_failures以forum_key+tid去重保存title/url/reason/time。仅已确认�
 ThreadUnavailable保留确切错误文本Server returned a reply instead of the first floor，来自显式非首楼楼层证据。普通抓取、失败重试、旧档重扫均持久标记unavailable_threads并移除crawl_failures，不计failed；后续扫描在请求正文前跳过，Web手动入口410且不发源站请求，缺图项从队列隐藏。允许与旧成功存档共存以保留阅读，不允许新archives/pending插入。v5旧失败队列中reason完全匹配者在v6事务迁移中转为该终态；其他网络/权限错误不套用此规则。
 
 1.8.1按用户要求扩展不可用终态：No main post found; unsupported template, login, or access restriction（确切全文）与显式非首楼响应同样处理。旧档扫描未找到首楼统一使用该原因；启动Store事务将旧队列中两种原因的精确匹配项转为终态，不匹配其他错误后缀或网络失败。schema仍为6。
+
+## 确认删除（v7）
+
+deleted_archives保存archive_id、deleted_at、原dev/ino与pending。字段及记录不可改删，仅pending=1→0完成转换允许。先持久化墓碑再unlink并fsync，后提交pending0；前后崩溃均可本地恢复。路径缺失是正常情况，不重建；inode变化/软链/非普通文件拒绝误删，pending保留并记录日志，恢复其他任务继续。
+
+archives、日期、补图版本及去重身份不删除。删除是用户显式确认对HTML文件的操作，不删除论坛原帖，也不重建文件。列表和缺图队列过滤墓碑，known照旧命中；读取/raw/download/补图均关闭，后台补图也在网络前跳过。--check不把确认删除当missing_files，但未完成删除计pending。诊断archives是历史总数，deleted单列；首页篇数为未主动删除的记录，手动移出的未删除历史仍沿用旧契约。
+
+同页阅读仅过滤HTTP输出，原HTML和原摘要不变；下载仍为原字节。单帖占用来自打开的实际文件，不拿旧archives.size替代补图后文件大小。

@@ -131,7 +131,7 @@ class DashboardTests(unittest.TestCase):
                     db.execute('PRAGMA user_version='+str(version))
                 store=a.Store(config)
                 try:
-                    self.assertEqual(store.db.execute('PRAGMA user_version').fetchone()[0],6)
+                    self.assertEqual(store.db.execute('PRAGMA user_version').fetchone()[0],7)
                     self.assertEqual(dict(store.known('9')),before)
                     self.assertEqual((config.output_dir/before['filename']).read_bytes(),payload)
                     self.assertIsNone(a.stored_manifest(store.db,before['id']))

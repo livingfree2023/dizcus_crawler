@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import codecs
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
@@ -27,6 +28,7 @@ import secrets
 import shutil
 import socket
 import sqlite3
+import stat
 import struct
 import sys
 import tempfile
@@ -38,7 +40,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit, quo
 from urllib.request import Request, build_opener, HTTPCookieProcessor, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 
-VERSION = '1.8.1'
+VERSION = '1.9.0'
 LOG = logging.getLogger('discuz-archive')
 TRACE = secrets.token_hex(6)
 VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
@@ -837,7 +839,7 @@ nav{display:flex;gap:24px;margin-top:24px;font-size:14px}footer{margin-top:36px;
 @media(max-width:650px){html{background:#fff}main{margin:0;padding:28px 22px;border:0}h1{font-size:25px}.posts a{display:block}.posts time{display:block;margin-top:4px}}
 @media print{html{background:#fff}main{border:0;margin:0;padding:0;max-width:none}footer{display:none}}
 '''
-STYLE += 'dialog{border:0;border-radius:12px;max-width:90vw;width:850px;max-height:80vh;overflow:auto;padding:24px;color:#26362c}dialog::backdrop{background:#0006}dialog form{margin:8px 0}dialog .archive-list td{white-space:normal}'
+STYLE += '.post-body{min-width:0;overflow-wrap:anywhere}.post-body img{display:block;max-width:100%;height:auto;margin:20px auto}.post-actions~form button{font:inherit;padding:8px 14px;background:#39634d;color:#fff;border:0;border-radius:6px}.post-actions~form button:disabled{opacity:.5}.post-actions{display:flex;gap:18px;flex-wrap:wrap;align-items:center}.post-body table{max-width:100%;display:block;overflow-x:auto}.danger{color:#a73535}.danger-button{background:#a73535;color:#fff;padding:10px 16px;border:0;border-radius:6px}dialog{border:0;border-radius:12px;max-width:90vw;width:850px;max-height:80vh;overflow:auto;padding:24px;color:#26362c}dialog::backdrop{background:#0006}dialog form{margin:8px 0}dialog .archive-list td{white-space:normal}'
 CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
 STYLE += '''
 .toolbar{display:flex;gap:14px;align-items:end;flex-wrap:wrap;margin:26px 0 22px}.toolbar label{display:flex;flex-direction:column;gap:4px;color:#657469;font-size:12px}.toolbar select,.toolbar button{font:inherit;font-size:14px;padding:8px 12px;border:1px solid #dbe2da;border-radius:4px;background:#fff;color:#29342e}.toolbar button{background:#39634d;color:#fff;border-color:#39634d;cursor:pointer}
@@ -889,7 +891,7 @@ def shell(title: str, content: str, *, web=False, base_path='', published_at=Non
               f'<meta name="theme-color" content="#39634d"><script src="{base_path}/app.js" defer></script>') if web else ''
     if published_at:
         extras += '<meta name="discuz-published-at" content="' + html.escape(published_at, quote=True) + '">'
-    policy = (CSP.replace("form-action 'none'", "form-action 'self'") if web else CSP) + ("; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; frame-src 'self'; img-src-elem 'self' data:" if web else '')
+    policy = (CSP.replace("form-action 'none'", "form-action 'self'") if web else CSP) + ("; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; frame-src 'none'; img-src-elem 'self' data:" if web else '')
     return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<meta http-equiv="Content-Security-Policy" content="' + html.escape(policy, quote=True) + '">'
@@ -1092,7 +1094,19 @@ INSERT OR IGNORE INTO unavailable_threads(forum_key,tid,reason,marked_at)
  'No main post found; unsupported template, login, or access restriction');
 DELETE FROM crawl_failures WHERE reason IN ('Server returned a reply instead of the first floor',
  'No main post found; unsupported template, login, or access restriction');
-PRAGMA user_version=6;
+CREATE TABLE IF NOT EXISTS deleted_archives(
+ archive_id INTEGER PRIMARY KEY, deleted_at TEXT NOT NULL, dev INTEGER, ino INTEGER,
+ pending INTEGER NOT NULL CHECK(pending IN(0,1)));
+CREATE TRIGGER IF NOT EXISTS deletion_history_immutable_delete BEFORE DELETE ON deleted_archives
+ BEGIN SELECT RAISE(ABORT,'deleted archive history is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS deletion_history_immutable_update BEFORE UPDATE ON deleted_archives
+ WHEN NEW.archive_id IS NOT OLD.archive_id OR NEW.deleted_at IS NOT OLD.deleted_at
+ OR NEW.dev IS NOT OLD.dev OR NEW.ino IS NOT OLD.ino OR OLD.pending!=1 OR NEW.pending!=0
+ BEGIN SELECT RAISE(ABORT,'deleted archive history is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS deletion_requires_archive BEFORE INSERT ON deleted_archives
+ WHEN NOT EXISTS(SELECT 1 FROM archives WHERE id=NEW.archive_id)
+ BEGIN SELECT RAISE(ABORT,'deletion requires an archive'); END;
+PRAGMA user_version=7;
 '''
 
 
@@ -1122,6 +1136,11 @@ def effective_archive(db, row):
         if latest:
             result.update(sha256=latest['sha256'], size=latest['size'])
     return result
+
+
+def archive_deleted(db, archive_id):
+    return (db.execute('PRAGMA user_version').fetchone()[0]>=7 and
+            bool(db.execute('SELECT 1 FROM deleted_archives WHERE archive_id=?',(archive_id,)).fetchone()))
 
 
 def unavailable_thread(db, forum_key, tid):
@@ -1161,8 +1180,8 @@ class Store:
         if existed:
             tables = {x[0] for x in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             version = self.db.execute('PRAGMA user_version').fetchone()[0]
-            required = {'archives', 'pending', 'meta'} | ({'rejected'} if version >= 2 else set()) | ({'archive_dates'} if version >= 3 else set()) | ({'image_manifests','image_versions','image_jobs'} if version >= 4 else set()) | ({'crawl_failures'} if version >= 5 else set()) | ({'unavailable_threads'} if version >= 6 else set())
-            if not required <= tables or version not in {1, 2, 3, 4, 5, 6}:
+            required = {'archives', 'pending', 'meta'} | ({'rejected'} if version >= 2 else set()) | ({'archive_dates'} if version >= 3 else set()) | ({'image_manifests','image_versions','image_jobs'} if version >= 4 else set()) | ({'crawl_failures'} if version >= 5 else set()) | ({'unavailable_threads'} if version >= 6 else set()) | ({'deleted_archives'} if version>=7 else set())
+            if not required <= tables or version not in {1, 2, 3, 4, 5, 6, 7}:
                 raise ArchiveError('Unknown or incomplete history schema; do not initialize over existing archives')
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('PRAGMA synchronous=FULL')
@@ -1274,7 +1293,59 @@ class Store:
         temporary.unlink(missing_ok=True)
         fsync_dir(self.config.output_dir)
 
+    def delete_archive(self, archive_id):
+        row = self.db.execute('SELECT * FROM archives WHERE id=?',(archive_id,)).fetchone()
+        if not row:
+            raise ArchiveError('Archive not found')
+        existing = self.db.execute('SELECT d.*,a.filename FROM deleted_archives d JOIN archives a ON a.id=d.archive_id WHERE archive_id=?',(archive_id,)).fetchone()
+        if existing:
+            if existing['pending']:
+                self.finish_delete(existing)
+                return True
+            return False
+        path = self.path(row['filename'])
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            info = None
+        if info is not None and not stat.S_ISREG(info.st_mode):
+            raise ArchiveError('Deletion target is not a regular archive')
+        deletion = dict(archive_id=archive_id,deleted_at=datetime.now(timezone.utc).isoformat(),
+                        dev=info.st_dev if info else None,ino=info.st_ino if info else None,
+                        pending=1,filename=row['filename'])
+        with self.db:
+            self.db.execute('INSERT INTO deleted_archives VALUES(:archive_id,:deleted_at,:dev,:ino,:pending)',deletion)
+        self.finish_delete(deletion)
+        return True
+
+    def finish_delete(self, row):
+        name = row['filename']
+        if Path(name).name != name or name in {'','.','..'}:
+            raise ArchiveError('Unsafe deletion path')
+        target = self.config.output_dir/name
+        try:
+            current = target.lstat()
+        except FileNotFoundError:
+            current = None
+        if current is not None:
+            if (not stat.S_ISREG(current.st_mode) or current.st_dev!=row['dev'] or current.st_ino!=row['ino']):
+                raise ArchiveError('Deletion target changed; refusing to remove another file')
+            target.unlink()
+        fsync_dir(self.config.output_dir)
+        with self.db:
+            self.db.execute('UPDATE deleted_archives SET pending=0 WHERE archive_id=? AND pending=1',(row['archive_id'],))
+        LOG.info('archive_deleted archive_id=%s',row['archive_id'])
+
+    def recover_deletions(self):
+        rows = self.db.execute('SELECT d.*,a.filename FROM deleted_archives d JOIN archives a ON a.id=d.archive_id WHERE d.pending=1').fetchall()
+        for row in rows:
+            try:
+                self.finish_delete(row)
+            except (ArchiveError,OSError) as error:
+                LOG.error('archive_delete_pending archive_id=%s reason=%s',row['archive_id'],error)
+
     def recover(self):
+        self.recover_deletions()
         for job in self.db.execute('SELECT * FROM image_jobs').fetchall():
             self.finish_images(job)
         for row in self.db.execute('SELECT * FROM pending').fetchall():
@@ -1314,6 +1385,11 @@ class Store:
         row = self.db.execute('SELECT * FROM archives WHERE id=?', (job['archive_id'],)).fetchone()
         if not row:
             raise ArchiveError('Repair archive history is missing')
+        if archive_deleted(self.db,row['id']):
+            self.path(job['tmp_name']).unlink(missing_ok=True)
+            with self.db:
+                self.db.execute('DELETE FROM image_jobs WHERE archive_id=?',(row['id'],))
+            return
         target, temporary = self.path(row['filename']), self.path(job['tmp_name'])
         if not target.is_file():
             # Missing HTML is normal: never recreate it or block future crawls.
@@ -1412,6 +1488,10 @@ def bootstrap_legacy_images(config, archive_id):
         store.recover()
         row = store.db.execute('SELECT * FROM archives WHERE id=? AND forum_key=?',
                                (archive_id,config.forum_key)).fetchone()
+        if row is not None and archive_deleted(store.db,row['id']):
+            stats = dict(archived=0,repaired=0,rejected=0,failed=0,skipped=1,deleted=1)
+            progress.update(status='finished',phase='deleted',stats=stats)
+            return stats
         if row is not None and store.unavailable(row['tid']):
             stats = dict(archived=0,repaired=0,rejected=0,failed=0,skipped=1,unavailable=1)
             progress.update(status='finished',phase='unavailable',stats=stats)
@@ -1473,6 +1553,10 @@ def repair_images(config, archive_id):
                                (archive_id,config.forum_key)).fetchone()
         if not row:
             raise ArchiveError('Archive not found')
+        if archive_deleted(store.db,row['id']):
+            stats.update(skipped=1,deleted=1)
+            progress.update(status='finished',phase='deleted',stats=stats)
+            return stats
         if store.unavailable(row['tid']):
             stats.update(skipped=1,unavailable=1)
             progress.update(status='finished',phase='unavailable',stats=stats)
@@ -1716,6 +1800,8 @@ def check_local(config: Config):
         for row in db.execute('SELECT * FROM archives'):
             row = effective_archive(db,row)
             count += 1
+            if archive_deleted(db,row['id']):
+                continue
             path = config.output_dir / row['filename']
             if Path(row['filename']).name != row['filename'] or path.is_symlink():
                 failures.append('unsafe:' + row['tid'])
@@ -1738,6 +1824,8 @@ def check_local(config: Config):
         pending = db.execute('SELECT count(*) FROM pending').fetchone()[0]
         if db.execute('PRAGMA user_version').fetchone()[0] >= 4:
             pending += db.execute('SELECT count(*) FROM image_jobs').fetchone()[0]
+        if db.execute('PRAGMA user_version').fetchone()[0]>=7:
+            pending += db.execute('SELECT count(*) FROM deleted_archives WHERE pending=1').fetchone()[0]
         rejected = rejected_count(db)
     print(json.dumps(dict(archives=count, rejected=rejected, pending=pending,
                          missing_files=missing, errors=failures), ensure_ascii=False))
@@ -1779,8 +1867,9 @@ def listing_rows(db, page, size, sort):
     ordering = {'archived_desc': 'a.archived_at DESC,a.id DESC',
                 'published_desc': f'({date} IS NULL) ASC,{date} DESC,a.id DESC',
                 'published_asc': f'({date} IS NULL) ASC,{date} ASC,a.id DESC'}[sort]
-    count = db.execute('SELECT count(*) FROM archives').fetchone()[0]
-    rows = db.execute(f'SELECT a.id,a.title,a.archived_at,{date} AS published_at FROM archives a{join} '
+    where = ' WHERE NOT EXISTS(SELECT 1 FROM deleted_archives x WHERE x.archive_id=a.id)' if db.execute('PRAGMA user_version').fetchone()[0]>=7 else ''
+    count = db.execute('SELECT count(*) FROM archives a'+where).fetchone()[0]
+    rows = db.execute(f'SELECT a.id,a.title,a.archived_at,{date} AS published_at FROM archives a{join}{where} '
                       f'ORDER BY {ordering} LIMIT ? OFFSET ?', (size, (page-1)*size)).fetchall()
     return count, rows
 
@@ -1900,6 +1989,8 @@ def failure_items(db, config):
     version = db.execute('PRAGMA user_version').fetchone()[0]
     post_dead = ' AND NOT EXISTS(SELECT 1 FROM unavailable_threads u WHERE u.forum_key=f.forum_key AND u.tid=f.tid)' if version>=6 else ''
     image_dead = ' AND NOT EXISTS(SELECT 1 FROM unavailable_threads u WHERE u.forum_key=a.forum_key AND u.tid=a.tid)' if version>=6 else ''
+    if version>=7:
+        image_dead += ' AND NOT EXISTS(SELECT 1 FROM deleted_archives x WHERE x.archive_id=a.id)'
     if version >= 5:
         for row in db.execute('SELECT f.* FROM crawl_failures f WHERE forum_key=? AND NOT EXISTS '
             '(SELECT 1 FROM archives a WHERE a.forum_key=f.forum_key AND a.tid=f.tid) AND NOT EXISTS '
@@ -2034,6 +2125,182 @@ def render_failure_dialog(prefix, items, csrf, running):
     return content+'</tbody></table></dialog>'
 
 
+def format_bytes(value):
+    value = max(0,int(value))
+    if value < 1024:
+        return str(value)+' B'
+    number = float(value)
+    for unit in ('KiB','MiB','GiB','TiB','PiB'):
+        number /= 1024
+        if number < 1024 or unit == 'PiB':
+            return f'{number:.2f} {unit}'
+
+
+def open_archive_file(config, row):
+    name = row['filename']
+    if not name or Path(name).name != name or name in {'.','..'}:
+        raise ArchiveError('Unsafe local archive path')
+    descriptor = os.open(config.output_dir/name,os.O_RDONLY|getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_NONBLOCK',0))
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise ArchiveError('Archive is not a regular file')
+    return os.fdopen(descriptor,'rb')
+
+
+class InlineArchiveParser(HTMLParser):
+    """Render untrusted archive HTML inside the trusted reader without active content."""
+    allowed = {'article','section','div','p','span','br','hr','wbr','h1','h2','h3','h4','h5','h6',
+               'strong','b','em','i','u','s','del','ins','sub','sup','small','pre','code','kbd',
+               'blockquote','q','ul','ol','li','dl','dt','dd','table','thead','tbody','tfoot','tr',
+               'th','td','caption','a','img','figure','figcaption','details','summary','footer','time'}
+    blocked_tags = {'head','title','script','style','iframe','object','embed','svg','math','form',
+                    'button','input','textarea','select','template','noscript','audio','video','canvas'}
+
+    def __init__(self, emit):
+        super().__init__(convert_charrefs=True)
+        self.emit = emit
+        self.blocked = []
+        self.stack = []
+        self.title_removed = False
+        self.meta_depth = 0
+        self.meta_tail = ''
+
+    def flush_meta(self):
+        if self.meta_tail:
+            self.emit(html.escape(self.meta_tail,quote=False))
+            self.meta_tail = ''
+
+    def handle_starttag(self,tag,attrs):
+        if self.blocked:
+            if tag not in VOID:
+                self.blocked.append(tag)
+            return
+        self.flush_meta()
+        if tag in self.blocked_tags:
+            if tag not in VOID:
+                self.blocked = [tag]
+            return
+        if tag not in self.allowed:
+            return
+        if tag == 'h1' and not self.title_removed:
+            self.title_removed = True
+            self.blocked = ['h1']
+            return
+        output_tag = 'h2' if tag == 'h1' else tag
+        values = {key:value or '' for key,value in attrs}
+        output = {}
+        if tag == 'img':
+            source = values.get('src','')
+            if not re.fullmatch(r'data:image/(?:png|jpe?g|gif|webp|avif);base64,[A-Za-z0-9+/=\s]+',source,re.I):
+                return
+            output.update(src=source,alt=values.get('alt',''),loading='lazy')
+        if tag == 'a':
+            href = values.get('href','')
+            if href.startswith('#'):
+                output['href'] = '#archive-'+href[1:]
+            else:
+                try:
+                    output['href'] = http_url(href)
+                    output.update(rel='noreferrer noopener',target='_blank')
+                except (ArchiveError,ValueError):
+                    pass
+        if values.get('id'):
+            output['id'] = 'archive-'+values['id']
+        classes = set(values.get('class','').split()) & {'meta','muted'}
+        is_meta = 'meta' in classes
+        if classes:
+            output['class'] = ' '.join(sorted(classes))
+        if values.get('title'):
+            output['title'] = values['title']
+        for key in ('colspan','rowspan') if tag in {'td','th'} else ():
+            value = values.get(key,'')
+            if len(value)<=4 and value.isascii() and value.isdecimal() and 0 < int(value) <= 1000:
+                output[key] = value
+        attributes = ''.join(' '+key+'="'+html.escape(value,quote=True)+'"' for key,value in output.items())
+        self.emit('<'+output_tag+attributes+'>')
+        if tag not in VOID:
+            self.stack.append((tag,output_tag,is_meta))
+            self.meta_depth += int(is_meta)
+
+    def handle_endtag(self,tag):
+        if self.blocked:
+            if tag in self.blocked:
+                self.blocked = self.blocked[:len(self.blocked)-1-self.blocked[::-1].index(tag)]
+            return
+        match = next((index for index in range(len(self.stack)-1,-1,-1) if self.stack[index][0]==tag),None)
+        if match is not None:
+            self.flush_meta()
+            while len(self.stack)>match:
+                _,output_tag,is_meta = self.stack.pop()
+                self.emit('</'+output_tag+'>')
+                self.meta_depth -= int(is_meta)
+
+    def handle_startendtag(self,tag,attrs):
+        self.handle_starttag(tag,attrs)
+        if tag not in VOID:
+            self.handle_endtag(tag)
+
+    def handle_data(self,data):
+        if not self.blocked:
+            if self.meta_depth:
+                data = (self.meta_tail+data).replace('发短消息','')
+                self.meta_tail = data[-3:]
+                data = data[:-3]
+            self.emit(html.escape(data,quote=False))
+
+    def close(self):
+        super().close()
+        self.flush_meta()
+        while self.stack:
+            _,tag,_ = self.stack.pop()
+            self.emit('</'+tag+'>')
+
+
+def stream_archive(src, emit, max_pending=64*1024*1024):
+    decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+    parser = InlineArchiveParser(emit)
+    while chunk := src.read(128*1024):
+        parser.feed(decoder.decode(chunk))
+        if len(parser.rawdata)>max_pending:
+            raise ArchiveError('Archive HTML tag exceeds reader buffer limit')
+    parser.feed(decoder.decode(b'',final=True))
+    parser.close()
+
+
+def post_usage(info):
+    allocated = (info.st_blocks*512 if hasattr(info,'st_blocks') else info.st_size) if info else 0
+    size = info.st_size if info else 0
+    return '<p class="muted" id="post-usage">此帖磁盘占用：'+format_bytes(allocated)+' · 文件大小：'+format_bytes(size)+'</p>'
+
+
+def render_post_controls(config,prefix,row,manifest,dead,csrf,state,info):
+    url = prefix+'/post/'+str(row['id'])
+    source = original_post_url(config,row,manifest)
+    content = ('<p><a href="'+prefix+'/">返回列表</a></p><h1>'+html.escape(row['title'])+'</h1>'
+               '<div class="post-actions"><a rel="noreferrer" target="_blank" href="'+html.escape(source,quote=True)+'">原帖</a>'
+               '<a href="'+url+'?download=1">下载单文件存档</a><a class="danger" href="'+url+'/delete">删除本地存档</a></div>'+post_usage(info))
+    def retry_form(route,label):
+        return ('<form method="post" action="'+prefix+'/api/post/'+str(row['id'])+route+'">'
+                '<input type="hidden" name="csrf" value="'+csrf+'">'
+                '<button id="crawl-button" type="submit"'+(' disabled' if state['running'] else '')+'>'+label+'</button></form>')
+    if dead:
+        return content+'<p>原帖已失效，不再重试。已有存档继续保留。</p>'
+    if manifest is None:
+        content += '<p>此旧存档尚未建立图片清单。</p>'+retry_form('/rescan-images','重扫原帖并补图')
+        content += '<p class="muted">首次会下载候选图片比对；保留原正文和已有图片，新增图片追加到末尾。</p>'
+    else:
+        failed = len(manifest['failures'])
+        if manifest.get('legacy'):
+            content += '<p>重扫候选图片 '+str(failed)+'/'+str(manifest['total'])+' 尚未完成</p>'
+        else:
+            content += '<p>原帖 '+str(failed)+'/'+str(manifest['total'])+' 张图片下载失败</p>'
+        if failed:
+            content += retry_form('/retry-images','重试失败图片')+'<p class="muted">仅补齐首次存档失败图片，保留原正文。</p>'
+        else:
+            content += '<button id="crawl-button" hidden'+(' disabled' if state['running'] else '')+'>检查中</button>'
+    return content+'<p id="crawl-status" class="muted" role="status">'+html.escape(state['message'])+'</p>'
+
+
 def make_web_server(config: Config):
     prefix = normalize_base_path(config.web_base_path)
     token = ''
@@ -2055,20 +2322,69 @@ def make_web_server(config: Config):
         def log_message(self, fmt, *args):
             LOG.debug('web status=%s', str(args[1]) if len(args) > 1 else 'request')
 
-        def send_data(self, data, mime='text/html; charset=utf-8', status=200, extra=None):
+        def send_headers(self,status=200,mime='text/html; charset=utf-8',length=None,extra=None):
+            headers = {'Content-Type':mime,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
+                       'Referrer-Policy':'same-origin','X-Frame-Options':'DENY',
+                       'Content-Security-Policy':CSP.replace("form-action 'none'", "form-action 'self'")+"; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; frame-src 'none'; img-src-elem 'self' data:"}
+            if length is not None:
+                headers['Content-Length'] = str(length)
+            headers.update(extra or {})
             self.send_response(status)
-            self.send_header('Content-Type', mime)
-            self.send_header('Content-Length', str(len(data)))
-            self.send_header('Cache-Control', 'no-store')
-            self.send_header('X-Content-Type-Options', 'nosniff')
-            self.send_header('Referrer-Policy', 'same-origin')
-            self.send_header('X-Frame-Options', 'DENY')
-            self.send_header('Content-Security-Policy', CSP.replace("form-action 'none'", "form-action 'self'") + "; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; frame-src 'self'; img-src-elem 'self' data:")
-            for key, value in (extra or {}).items():
-                self.send_header(key, value)
+            for key,value in headers.items():
+                self.send_header(key,value)
             self.end_headers()
+
+        def send_data(self,data,mime='text/html; charset=utf-8',status=200,extra=None):
+            self.send_headers(status,mime,len(data),extra)
             if self.command != 'HEAD':
                 self.wfile.write(data)
+
+        def send_inline(self,src,title,controls,archive_id):
+            marker = b'<!--reader-content-->'
+            page = shell(title,controls+'<section class="post-body"><!--reader-content--></section>',web=True,base_path=prefix)
+            before,after = page.rsplit(marker,1)
+            self.close_connection = True
+            self.send_headers(extra={'Connection':'close','X-Archive-View':'inline'})
+            if self.command == 'HEAD':
+                return
+            started = time.monotonic()
+            try:
+                self.wfile.write(before)
+                stream_archive(src,lambda text:self.wfile.write(text.encode('utf-8')),
+                               max_pending=config.max_image_bytes*4//3+2*1024*1024)
+                self.wfile.write(after)
+            except (BrokenPipeError,ConnectionResetError):
+                LOG.debug('reader_disconnected archive_id=%s',archive_id)
+            except (ArchiveError,OSError,ValueError) as error:
+                LOG.warning('inline_read_failed archive_id=%s reason=%s',archive_id,error)
+            finally:
+                LOG.debug('inline_read_finished archive_id=%s elapsed_ms=%d',archive_id,int((time.monotonic()-started)*1000))
+
+        def delete_post(self,archive_id):
+            try:
+                with readonly_db(config) as db:
+                    row = db.execute('SELECT 1 FROM archives WHERE id=?',(archive_id,)).fetchone()
+            except ArchiveError:
+                row = None
+            if not row:
+                return self.send_data(b'Archive not found','text/plain',404)
+            with crawl_lock(config):
+                try:
+                    store = Store(config)
+                    try:
+                        store.recover()
+                        changed = store.delete_archive(archive_id)
+                    finally:
+                        store.close()
+                except (ArchiveError,OSError,sqlite3.Error) as error:
+                    LOG.error('archive_delete_failed archive_id=%s reason=%s',archive_id,error)
+                    return self.send_data('删除尚未完成，请检查日志或稍后重试。'.encode(),'text/plain; charset=utf-8',503)
+            if not changed:
+                return self.send_data('此存档已删除。'.encode(),'text/plain; charset=utf-8',410)
+            disks.refresh()
+            with cache_lock:
+                cached_state[0] = 0.0
+            return self.send_data(b'','text/plain',303,{'Location':prefix+'/'})
 
         def authenticated(self):
             if not token:
@@ -2086,10 +2402,11 @@ def make_web_server(config: Config):
             if not self.authenticated():
                 return
             repair_match = re.fullmatch(re.escape(prefix)+r'/api/post/(\d+)/retry-images',self.path)
+            delete_match = re.fullmatch(re.escape(prefix)+r'/api/post/(\d+)/delete',self.path)
             legacy_match = re.fullmatch(re.escape(prefix)+r'/api/post/(\d+)/rescan-images',self.path)
             failed_match = re.fullmatch(re.escape(prefix)+r'/api/failures/post/(\d+)/retry',self.path)
             retry_all = self.path == prefix+'/api/failures/retry-all'
-            if self.path != prefix+'/api/crawl' and not repair_match and not failed_match and not retry_all and not legacy_match:
+            if self.path != prefix+'/api/crawl' and not repair_match and not failed_match and not retry_all and not legacy_match and not delete_match:
                 return self.send_data(b'Not found', 'text/plain', 404)
             origin = self.headers.get('Origin')
             try:
@@ -2114,10 +2431,15 @@ def make_web_server(config: Config):
                 values = parse_qs(body.decode('ascii'), keep_blank_values=True)
             except (OSError, UnicodeError, ValueError):
                 return self.send_data(b'Invalid form', 'text/plain', 400)
-            if (len(body) != length or set(values) != {'csrf'} or len(values['csrf']) != 1 or
+            expected_fields = {'csrf','confirm'} if delete_match else {'csrf'}
+            if (len(body) != length or set(values) != expected_fields or len(values['csrf']) != 1 or
                     not hmac.compare_digest(values['csrf'][0].encode('utf-8'), csrf_token.encode())):
                 return self.send_data(b'Invalid CSRF token', 'text/plain', 403)
+            if delete_match and values.get('confirm') != ['delete']:
+                return self.send_data(b'Explicit delete confirmation required','text/plain',400)
             try:
+                if delete_match:
+                    return self.delete_post(int(delete_match[1]))
                 if failed_match or retry_all:
                     with readonly_db(config) as db:
                         items = failure_items(db,config)
@@ -2133,6 +2455,9 @@ def make_web_server(config: Config):
                         row = db.execute('SELECT * FROM archives WHERE id=? AND forum_key=?', (archive_id,config.forum_key)).fetchone()
                         manifest = stored_manifest(db,archive_id) if row else None
                         dead = unavailable_thread(db,config.forum_key,row['tid']) if row else False
+                        deleted = archive_deleted(db,archive_id) if row else False
+                    if deleted:
+                        return self.send_data('此存档已删除。'.encode(),'text/plain; charset=utf-8',410)
                     if not row or not (config.output_dir/row['filename']).is_file():
                         return self.send_data(b'Archive not found', 'text/plain',404)
                     if dead:
@@ -2217,7 +2542,9 @@ def make_web_server(config: Config):
                                 pending=db.execute('SELECT count(*) FROM pending').fetchone()[0],
                                 last_run=json.loads(latest[0]) if latest else None,
                                 failure_posts=len(failure_items(db,config)),
-                                unavailable=db.execute('SELECT count(*) FROM unavailable_threads').fetchone()[0] if db.execute('PRAGMA user_version').fetchone()[0]>=6 else 0)]
+                                unavailable=db.execute('SELECT count(*) FROM unavailable_threads').fetchone()[0] if db.execute('PRAGMA user_version').fetchone()[0]>=6 else 0,
+                                deleted=db.execute('SELECT count(*) FROM deleted_archives').fetchone()[0] if db.execute('PRAGMA user_version').fetchone()[0]>=7 else 0,
+                                pending_deletions=db.execute('SELECT count(*) FROM deleted_archives WHERE pending=1').fetchone()[0] if db.execute('PRAGMA user_version').fetchone()[0]>=7 else 0)]
                     result = json.dumps(dict(cached_state[1], current_run=read_progress(config),disk=disks.snapshot())).encode()
                 return self.send_data(result, 'application/json')
             if path == '/':
@@ -2247,75 +2574,59 @@ def make_web_server(config: Config):
                 controls += render_failure_dialog(prefix,failures,csrf_token,state['running'])
                 content = content.replace('<form class="toolbar"', controls+'<form class="toolbar"', 1)
                 return self.send_data(shell('帖子存档', content, web=True, base_path=prefix))
-            match = re.fullmatch(r'/post/(\d+)', path)
+            match = re.fullmatch(r'/post/(\d+)(/delete)?',path)
             if match:
+                archive_id = int(match[1])
                 with readonly_db(config) as db:
-                    row = db.execute('SELECT * FROM archives WHERE id=?', (int(match[1]),)).fetchone()
-                    manifest = stored_manifest(db,int(match[1])) if row else None
+                    row = db.execute('SELECT * FROM archives WHERE id=?',(archive_id,)).fetchone()
+                    manifest = stored_manifest(db,archive_id) if row else None
                     dead = unavailable_thread(db,row['forum_key'],row['tid']) if row else False
+                    deleted = archive_deleted(db,archive_id) if row else False
+                if deleted:
+                    return self.send_data('此存档已删除，抓取历史保留，不会自动重新下载。'.encode(),'text/plain; charset=utf-8',410)
                 if row:
-                    filename = row['filename']
-                    file = config.output_dir / filename
-                    if Path(filename).name != filename or file.is_symlink():
-                        raise ArchiveError('Unsafe local archive path')
-                    if not file.is_file():
-                        return self.send_data('此存档已移出本地目录。'.encode(), 'text/plain; charset=utf-8', 404)
-                    options = parse_qs(parts.query)
-                    if 'download' not in options and 'raw' not in options:
-                        state = crawl_status(config)
-                        content = '<p><a href="'+prefix+'/">返回列表</a></p><h1>'+html.escape(row['title'])+'</h1>'
-                        source = original_post_url(config,row,manifest)
-                        content += '<p><a rel="noreferrer" target="_blank" href="'+html.escape(source,quote=True)+'">原帖</a></p>'
-                        if dead:
-                            content += '<p>原帖已失效，不再重试。已有存档继续保留。</p>'
-                        elif manifest is None:
-                            content += ('<p>此旧存档尚未建立图片清单。</p>'
-                                '<form method="post" action="'+prefix+'/api/post/'+str(row['id'])+'/rescan-images">'
+                    if match[2]:
+                        try:
+                            with open_archive_file(config,row) as src:
+                                info = os.fstat(src.fileno())
+                        except FileNotFoundError:
+                            info = None
+                        text = ('<p><a href="'+prefix+'/post/'+str(archive_id)+'">取消</a></p><h1>删除本地存档</h1>'
+                                '<p><strong>'+html.escape(row['title'])+'</strong></p>'+post_usage(info)+
+                                '<p>删除本地 HTML 后不可撤销。抓取历史保留，不会自动重新下载。</p>'+
+                                ('<p class="muted">文件已移出本地；确认后仅从列表隐藏。</p>' if info is None else '')+
+                                '<form method="post" action="'+prefix+'/api/post/'+str(archive_id)+'/delete">'
                                 '<input type="hidden" name="csrf" value="'+csrf_token+'">'
-                                '<button id="crawl-button" type="submit"'+(' disabled' if state['running'] else '')+'>重扫原帖并补图</button></form>'
-                                '<p class="muted">首次会下载候选图片比对；保留原正文和已有图片，新增图片追加到末尾。</p>'
-                                '<p id="crawl-status" class="muted" role="status">'+html.escape(state['message'])+'</p>')
-                        else:
-                            failed = len(manifest['failures'])
-                            if manifest.get('legacy'):
-                                content += '<p>重扫候选图片 '+str(failed)+'/'+str(manifest['total'])+' 尚未完成</p>'
-                            else:
-                                content += '<p>原帖 '+str(failed)+'/'+str(manifest['total'])+' 张图片下载失败</p>'
-                            if failed:
-                                content += ('<form method="post" action="'+prefix+'/api/post/'+str(row['id'])+'/retry-images">'
-                                    '<input type="hidden" name="csrf" value="'+csrf_token+'">'
-                                    '<button id="crawl-button" type="submit"'+(' disabled' if state['running'] else '')+'>重试失败图片</button></form>'
-                                    '<p class="muted">仅补齐首次存档失败图片，保留原正文。</p>')
-                            else:
-                                content += '<button id="crawl-button" hidden'+(' disabled' if state['running'] else '')+'>检查中</button>'
-                            content += '<p id="crawl-status" class="muted" role="status">'+html.escape(state['message'])+'</p>'
-                        content += ('<p><a href="'+prefix+'/post/'+str(row['id'])+'?download=1">下载单文件存档</a></p>'
-                            '<iframe title="存档正文" sandbox="" src="'+prefix+'/post/'+str(row['id'])+'?raw=1" '
-                            'style="width:100%;height:85vh;border:0"></iframe>')
-                        return self.send_data(shell(row['title'],content,web=True,base_path=prefix))
-                    disposition = 'attachment' if options.get('download') == ['1'] else 'inline'
-                    # Stream instead of materializing potentially large embedded GIF archives.
+                                '<input type="hidden" name="confirm" value="delete">'
+                                '<button class="danger-button" type="submit">确认删除</button></form>')
+                        return self.send_data(shell('删除本地存档',text,web=True,base_path=prefix))
                     try:
-                        src = file.open('rb')
+                        src = open_archive_file(config,row)
                     except FileNotFoundError:
-                        return self.send_data('此存档已移出本地目录。'.encode(), 'text/plain; charset=utf-8', 404)
+                        return self.send_data('此存档已移出本地目录。'.encode(),'text/plain; charset=utf-8',404)
                     with src:
+                        options = parse_qs(parts.query)
+                        if options.get('download') != ['1'] and options.get('raw') != ['1']:
+                            state = crawl_status(config)
+                            content = render_post_controls(config,prefix,row,manifest,dead,csrf_token,state,os.fstat(src.fileno()))
+                            return self.send_inline(src,row['title'],content,archive_id)
+                        disposition = 'attachment' if options.get('download') == ['1'] else 'inline'
                         first = src.read(65536) if disposition == 'inline' else b''
                         shown = re.sub(rb'(<div class="meta">)(.*?)(</div>)',
                             lambda m: m[1]+m[2].replace('发短消息'.encode(),b'')+m[3],first,count=1,flags=re.S)
                         self.send_response(200)
-                        self.send_header('Content-Type', 'text/html; charset=utf-8')
-                        self.send_header('Content-Length', str(os.fstat(src.fileno()).st_size-len(first)+len(shown)))
-                        self.send_header('Content-Disposition', disposition + "; filename*=UTF-8''" + quote(filename))
-                        self.send_header('Content-Security-Policy', CSP + '; sandbox')
-                        self.send_header('Cache-Control', 'no-store')
-                        self.send_header('Referrer-Policy', 'no-referrer')
-                        self.send_header('X-Content-Type-Options', 'nosniff')
-                        self.send_header('X-Frame-Options', 'SAMEORIGIN')
+                        self.send_header('Content-Type','text/html; charset=utf-8')
+                        self.send_header('Content-Length',str(os.fstat(src.fileno()).st_size-len(first)+len(shown)))
+                        self.send_header('Content-Disposition',disposition+"; filename*=UTF-8''"+quote(row['filename']))
+                        self.send_header('Content-Security-Policy',CSP+'; sandbox')
+                        self.send_header('Cache-Control','no-store')
+                        self.send_header('Referrer-Policy','no-referrer')
+                        self.send_header('X-Content-Type-Options','nosniff')
+                        self.send_header('X-Frame-Options','DENY')
                         self.end_headers()
                         if self.command != 'HEAD':
                             self.wfile.write(shown)
-                            shutil.copyfileobj(src, self.wfile, length=128*1024)
+                            shutil.copyfileobj(src,self.wfile,length=128*1024)
                     return
             self.send_data(b'Not found', 'text/plain', 404)
 
@@ -2344,7 +2655,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, default=Path('config.toml'))
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--serve', action='store_true', help='Serve the local read-only archive list')
+    mode.add_argument('--serve', action='store_true', help='Serve local archives and authenticated controls')
     mode.add_argument('--check', action='store_true', help='Verify local files and history without network requests')
     mode.add_argument('--install', action='store_true', help='Install daily systemd timer and optional reader')
     mode.add_argument('--uninstall', action='store_true', help='Remove owned systemd units; preserve all archives/history')
