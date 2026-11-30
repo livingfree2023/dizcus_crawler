@@ -69,3 +69,5 @@ HTTP 测试需要绑定本地回环端口；受限环境需授权。没有 pip �
 2.0最终目标复核：cf4935c部署后以服务账号跑HTTP9项通过（8.921秒），公网首页/JS/CSS均200并包含允许同源CSS的CSP，未认证业务API401；Web/scheduler均active，admin/sites/run_queue仍0、初始化token0600。未创建生产账户或新抓取，网络绑定及代理未改。
 
 2.0.1网页令牌与根路径：完整198项通过（66.923秒），Python3.12 HTTP10项通过（6.538秒）。覆盖公开表单但不泄露token、GET query不回显、空/错token拒绝且不创建账户/删除文件、正确POST初始化与单次性、根路径认证/资源/PWA。中性临时浏览器实测错误提示→正确token进入根首页，截图setup-token-form.jpg；未使用生产token或账户。
+
+2.0.1目标部署：服务账号HTTP10项通过（9.915秒），公网域名根首页与/setup直接显示令牌表单，资源及Manifest200、Cookie Path=/、PWA start_url=/、未认证API401。原管理计数与setup-token摘要保持，两个服务active；仅改应用base_path并更新脚本，未改Tunnel或清理任何数据。
