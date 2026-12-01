@@ -75,3 +75,5 @@ archives、日期、补图版本及去重身份不删除。删除是用户显式
 sites移除只更新removed/enabled，不删除任何历史或文件。编辑URL仍使用原site_id；切换到不同论坛须新建站点。管理库及所有站点库/output应作为整体备份。新实例不自动导入旧库；当前任务用户已授权备份后清理旧实例。
 
 run_queue保留至worker结束，结果last_run/next_run（crawl时）与队列删除在同事务提交。中断后flock由OS释放，重启可继续队列；先前已发布的本地存档依旧由Store恢复且去重，不覆盖首次版本。同站同kind重复提交去重，不同kind显式冲突；暂停/移除取消待启动项，已有worker不受影响。
+
+管理库 sites 增加 disk_limit_bytes（0 不限额），既有站点自动补 0。清理复用 deleted_archives 并保留 archives；单篇超出限额写入 rejected，reason=archive_exceeds_disk_limit，图片计数 0/1 仅用于兼容既有约束。

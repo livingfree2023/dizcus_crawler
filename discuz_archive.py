@@ -7,7 +7,7 @@ import base64
 import codecs
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone, timedelta
 import fcntl
@@ -40,7 +40,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit, quo
 from urllib.request import Request, build_opener, HTTPCookieProcessor, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 
-VERSION = '2.0.1'
+VERSION = '2.0.2'
 LOG = logging.getLogger('discuz-archive')
 TRACE = secrets.token_hex(6)
 VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
@@ -162,6 +162,7 @@ class Config:
     managed: bool = False
     secure_cookie: bool = False
     cookie_header: str = ''
+    disk_limit_bytes: int = 0
 
     @classmethod
     def from_file(cls, path: Path) -> Config:
@@ -1252,13 +1253,16 @@ class Store:
         return bool(self.known(tid) or self.rejection(tid) or self.unavailable(tid))
 
     def reject(self, tid: str, error: InsufficientImages):
+        return self.record_rejection(tid, error.available, error.required, error.reason)
+
+    def record_rejection(self, tid, available, required, reason):
         if self.terminal(tid):
             return False
         with self.db:
             self.clear_failure(tid)
             cursor = self.db.execute('INSERT INTO rejected VALUES(?,?,?,?,?,?)',
-                                    (self.config.forum_key, tid, error.available, error.required,
-                                     error.reason, datetime.now(timezone.utc).isoformat(timespec='seconds')))
+                                    (self.config.forum_key, tid, available, required,
+                                     reason, datetime.now(timezone.utc).isoformat(timespec='seconds')))
         return cursor.rowcount == 1
 
     def path(self, filename: str):
@@ -1301,7 +1305,7 @@ class Store:
         temporary.unlink(missing_ok=True)
         fsync_dir(self.config.output_dir)
 
-    def delete_archive(self, archive_id):
+    def delete_archive(self, archive_id, *, expected=None):
         row = self.db.execute('SELECT * FROM archives WHERE id=?',(archive_id,)).fetchone()
         if not row:
             raise ArchiveError('Archive not found')
@@ -1318,6 +1322,8 @@ class Store:
             info = None
         if info is not None and not stat.S_ISREG(info.st_mode):
             raise ArchiveError('Deletion target is not a regular archive')
+        if expected is not None and (info is None or file_identity(info) != file_identity(expected)):
+            raise ArchiveError('Archive changed during quota cleanup')
         deletion = dict(archive_id=archive_id,deleted_at=datetime.now(timezone.utc).isoformat(),
                         dev=info.st_dev if info else None,ino=info.st_ino if info else None,
                         pending=1,filename=row['filename'])
@@ -1359,10 +1365,40 @@ class Store:
         for row in self.db.execute('SELECT * FROM pending').fetchall():
             self.finish(row)
             LOG.info('recovered tid=%s', row['tid'])
+        self.enforce_disk_limit()
+
+    def enforce_disk_limit(self):
+        limit = self.config.disk_limit_bytes
+        if not limit:
+            return
+        files, errors = archive_allocations(self.db, self.config)
+        total = sum(allocated_bytes(info) for _, info in files)
+        before = total
+        removed = 0
+        for row, info in files:
+            if total <= limit:
+                break
+            try:
+                expected = effective_archive(self.db, row)
+                with open_archive_file(self.config, row) as file:
+                    if (file_identity(os.fstat(file.fileno())) != file_identity(info)
+                            or hashlib.file_digest(file, 'sha256').hexdigest() != expected['sha256']):
+                        raise ArchiveError('Archive contents changed')
+                if self.delete_archive(row['id'], expected=info):
+                    total -= allocated_bytes(info)
+                    removed += 1
+            except (ArchiveError, OSError) as error:
+                errors += 1
+                LOG.warning('quota_delete_failed site=%s archive_id=%d type=%s',
+                            self.config.forum_key, row['id'], type(error).__name__)
+        if removed or errors or total > limit:
+            LOG.log(logging.WARNING if errors or total > limit else logging.INFO,
+                    'quota_cleanup site=%s before=%d remaining=%d limit=%d removed=%d released=%d errors=%d',
+                    self.config.forum_key, before, total, limit, removed, before-total, errors)
 
     def save(self, tid: str, title: str, data: bytes):
         if self.terminal(tid):
-            return
+            return False
         filename = safe_filename(title)
         reserved = lambda name: self.db.execute('SELECT 1 FROM archives WHERE filename=? UNION ALL '
                                                  'SELECT 1 FROM pending WHERE filename=?', (name,name)).fetchone()
@@ -1378,6 +1414,14 @@ class Store:
                 file.flush()
                 os.fsync(file.fileno())
             fsync_dir(self.config.output_dir)
+            if self.config.disk_limit_bytes and allocated_bytes(Path(tmp).stat()) > self.config.disk_limit_bytes:
+                Path(tmp).unlink()
+                # The existing rejection schema requires required > available.
+                # These counters are placeholders for this non-image reason.
+                self.record_rejection(tid, 0, 1, 'archive_exceeds_disk_limit')
+                LOG.info('quota_post_skipped site=%s tid=%s bytes=%d limit=%d',
+                         self.config.forum_key, tid, len(data), self.config.disk_limit_bytes)
+                return False
             row = dict(forum_key=self.config.forum_key, tid=tid, title=title, filename=filename,
                        tmp_name=Path(tmp).name, sha256=hashlib.sha256(data).hexdigest(), size=len(data),
                        archived_at=datetime.now(timezone.utc).isoformat(timespec='seconds'))
@@ -1388,6 +1432,8 @@ class Store:
             raise
         # If commit fails, pending plus complete file remain for local-only recovery.
         self.finish(row)
+        self.enforce_disk_limit()
+        return True
 
     def finish_images(self, job):
         row = self.db.execute('SELECT * FROM archives WHERE id=?', (job['archive_id'],)).fetchone()
@@ -1442,6 +1488,8 @@ class Store:
             with os.fdopen(descriptor,'wb') as file:
                 file.write(data); file.flush(); os.fsync(file.fileno())
             fsync_dir(self.config.output_dir)
+            if self.config.disk_limit_bytes and allocated_bytes(Path(name).stat()) > self.config.disk_limit_bytes:
+                raise ArchiveError('Repaired archive exceeds site disk limit')
             job = dict(archive_id=row['id'],tmp_name=Path(name).name,old_sha256=old['sha256'],
                        sha256=hashlib.sha256(data).hexdigest(),size=len(data),manifest=json.dumps(manifest))
             with self.db:
@@ -1450,6 +1498,7 @@ class Store:
             Path(name).unlink(missing_ok=True)
             raise
         self.finish_images(job)
+        self.enforce_disk_limit()
 
 
 def legacy_candidates(root, config, page):
@@ -1745,9 +1794,11 @@ def crawl(config: Config, *, _lock_held=False):
                                 candidate_title = next((n.text().strip() for n in post.walk() if n.attrs.get('id') == 'thread_subject'),candidate_title)
                                 title, data = extract_post(post, client, post_url)
                                 progress.update(phase='saving')
-                                store.save(tid, title, data)
-                                stats['archived'] += 1
-                                LOG.info('archived tid=%s bytes=%d', tid, len(data))
+                                if store.save(tid, title, data):
+                                    stats['archived'] += 1
+                                    LOG.info('archived tid=%s bytes=%d', tid, len(data))
+                                else:
+                                    stats['rejected'] += 1
                             except ThreadUnavailable as error:
                                 store.mark_unavailable(tid,error)
                                 stats['skipped'] += 1
@@ -2043,8 +2094,10 @@ def retry_failed_posts(config, items):
                                     raise InsufficientImages(0,config.min_images,f'post_http_{error.status}') from None
                                 raise
                             title,data = extract_post(post,client,actual)
-                            store.save(row['tid'],title,data)
-                            aggregate['archived'] += 1
+                            if store.save(row['tid'],title,data):
+                                aggregate['archived'] += 1
+                            else:
+                                aggregate['rejected'] += 1
                         except ThreadUnavailable as error:
                             store.mark_unavailable(row['tid'],error)
                             aggregate['unavailable'] = aggregate.get('unavailable',0)+1
@@ -2062,6 +2115,45 @@ def retry_failed_posts(config, items):
         progress.update(status='running',phase='retry_failures',stats=aggregate)
     progress.update(status='finished',phase='finished',stats=aggregate)
     return aggregate
+
+
+def allocated_bytes(info):
+    return info.st_blocks * 512 if hasattr(info, 'st_blocks') else info.st_size
+
+
+def file_identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def archive_allocations(db, config):
+    """Measure only catalogued local files, ordered by retention priority."""
+    rows = db.execute(
+        'SELECT a.* FROM archives a LEFT JOIN archive_dates d '
+        'ON d.forum_key=a.forum_key AND d.tid=a.tid '
+        'LEFT JOIN deleted_archives x ON x.archive_id=a.id '
+        'WHERE a.forum_key=? AND (x.archive_id IS NULL OR x.pending=1) '
+        'ORDER BY COALESCE(d.published_at, a.archived_at), a.id',
+        (config.forum_key,),
+    )
+    files = []
+    errors = 0
+    for row in rows:
+        filename = row['filename']
+        if not filename or Path(filename).name != filename or filename in {'.', '..'}:
+            errors += 1
+            continue
+        try:
+            info = (config.output_dir / filename).lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            errors += 1
+            continue
+        if stat.S_ISREG(info.st_mode):
+            files.append((row, info))
+        else:
+            errors += 1
+    return files, errors
 
 
 def disk_usage(roots):
@@ -2276,7 +2368,7 @@ def stream_archive(src, emit, max_pending=64*1024*1024):
 
 
 def post_usage(info):
-    allocated = (info.st_blocks*512 if hasattr(info,'st_blocks') else info.st_size) if info else 0
+    allocated = allocated_bytes(info) if info else 0
     size = info.st_size if info else 0
     return '<p class="muted" id="post-usage">此帖磁盘占用：'+format_bytes(allocated)+' · 文件大小：'+format_bytes(size)+'</p>'
 
@@ -2754,6 +2846,7 @@ class Hub:
         self.token_path = self.path.parent/'setup-token.txt'
         self.disks = DiskStats(config)
         self.handlers = {}
+        self.next_quota_check = 0.0
         self.workers = set()
         self.worker_lock = threading.Lock()
         self.closed = threading.Event()
@@ -2772,6 +2865,9 @@ class Hub:
               CREATE TABLE IF NOT EXISTS sites(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,url TEXT NOT NULL,cookie TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL,removed INTEGER NOT NULL DEFAULT 0,plan TEXT NOT NULL,interval_minutes INTEGER NOT NULL,daily_time TEXT NOT NULL,min_images INTEGER NOT NULL,next_run REAL NOT NULL,last_run TEXT,revision INTEGER NOT NULL DEFAULT 1);
               INSERT OR IGNORE INTO hub_meta VALUES('version','1');
             ''')
+            db.execute('BEGIN IMMEDIATE')
+            if 'disk_limit_bytes' not in {row['name'] for row in db.execute('PRAGMA table_info(sites)')}:
+                db.execute('ALTER TABLE sites ADD COLUMN disk_limit_bytes INTEGER NOT NULL DEFAULT 0')
         os.chmod(self.path,0o600)
         if not self.initialized():
             try:
@@ -2895,16 +2991,18 @@ class Hub:
         return replace(self.config,managed=False,forum_key=key,url=site['url'],cookie_file=None,cookie_header=site['cookie'],
                        db_path=self.path.parent/'sites'/key/'archive.sqlite3',output_dir=self.config.output_dir/key,
                        web_token_file=None,web_host='127.0.0.1',web_base_path=self.config.web_base_path+'/s/'+str(site['id']),
-                       min_images=site['min_images'],fids=[],exclude_fids=[])
+                       min_images=site['min_images'],disk_limit_bytes=site['disk_limit_bytes'],fids=[],exclude_fids=[])
 
     def public_sites(self):
         with self.db() as db:queued={r[0] for r in db.execute('SELECT site_id FROM run_queue')}
+        usage = self.snapshot().get('site_storage', {})
         result=[]
         for s in self.sites():
             c=self.site_config(s)
-            result.append({k:s[k] for k in ('id','name','url','enabled','plan','interval_minutes','daily_time','min_images','next_run','last_run')})
+            result.append({k:s[k] for k in ('id','name','url','enabled','plan','interval_minutes','daily_time','min_images','next_run','last_run','disk_limit_bytes')})
             result[-1].update(cookie_set=bool(s['cookie']),timezone='UTC',running=crawl_is_running(c),queued=s['id'] in queued,progress=read_progress(c))
             result[-1]['last_run']=json.loads(s['last_run']) if s['last_run'] else None
+            result[-1]['archive_disk_bytes'] = usage.get(str(s['id']), {}).get('archive_disk_bytes')
         return result
 
     def save_site(self,values):
@@ -2926,17 +3024,24 @@ class Hub:
         if not isinstance(cookie,str) or len(cookie)>16384 or any(ord(c)<32 or ord(c)==127 or ord(c)>255 for c in cookie):raise ArchiveError('Cookie 须为不含换行的 HTTP Cookie 字符串')
         if type(values.get('enabled',True))is not bool or type(values.get('clear_cookie',False))is not bool:raise ArchiveError('无效的启用或清除选项')
         data=dict(plan=plan,interval_minutes=interval,daily_time=daily)
-        with self.db() as db:
+        with ExitStack() as locks, self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             old=db.execute('SELECT * FROM sites WHERE id=? AND removed=0',(site_id,)).fetchone() if site_id else None
             if site_id and not old:raise ArchiveError('网站不存在或已移除')
             if db.execute('SELECT 1 FROM sites WHERE url=? AND removed=0 AND id<>?',(url,site_id or 0)).fetchone():raise ArchiveError('该网站地址已经添加')
+            previous_limit = old['disk_limit_bytes'] if old else 0
+            limit = integer('disk_limit_bytes', 0, 2**50, previous_limit)
+            if old and limit != previous_limit:
+                try:
+                    locks.enter_context(crawl_lock(self.site_config(dict(old))))
+                except ArchiveError as error:
+                    raise ArchiveError('此网站有任务正在运行，请等任务结束后再修改磁盘上限') from error
             secret='' if values.get('clear_cookie') else cookie.strip() or (old['cookie'] if old else '')
-            args=(name.strip(),url,secret,int(values.get('enabled',True)),plan,interval,daily,minimum,next_site_run(data))
+            args=(name.strip(),url,secret,int(values.get('enabled',True)),plan,interval,daily,minimum,next_site_run(data),limit)
             if old:
-                db.execute('UPDATE sites SET name=?,url=?,cookie=?,enabled=?,plan=?,interval_minutes=?,daily_time=?,min_images=?,next_run=?,revision=revision+1 WHERE id=?',args+(site_id,))
+                db.execute('UPDATE sites SET name=?,url=?,cookie=?,enabled=?,plan=?,interval_minutes=?,daily_time=?,min_images=?,next_run=?,disk_limit_bytes=?,revision=revision+1 WHERE id=?',args+(site_id,))
             else:
-                site_id=db.execute('INSERT INTO sites(name,url,cookie,enabled,plan,interval_minutes,daily_time,min_images,next_run) VALUES(?,?,?,?,?,?,?,?,?)',args).lastrowid
+                site_id=db.execute('INSERT INTO sites(name,url,cookie,enabled,plan,interval_minutes,daily_time,min_images,next_run,disk_limit_bytes) VALUES(?,?,?,?,?,?,?,?,?,?)',args).lastrowid
         LOG.info('site_saved site_id=%d',site_id)
         return site_id
 
@@ -2960,6 +3065,7 @@ class Hub:
         try:guard.__enter__()
         except BaseException:os.close(slot);raise
         try:
+            c = self.site_config(self.site(site_id))
             Progress(c).update(phase='queued')
             worker=threading.Thread(target=self._run,args=(site_id,c,guard,slot,kind,archive_id,items,_queued),daemon=True,name='site-'+str(site_id))
             with self.worker_lock:self.workers.add(worker)
@@ -3019,8 +3125,32 @@ class Hub:
                     except ArchiveError:continue
         except ArchiveError:pass
 
+    def maintain_quotas(self):
+        if time.monotonic() < self.next_quota_check:
+            return
+        self.next_quota_check = time.monotonic() + 30
+        for site in self.sites():
+            config = self.site_config(site)
+            if not config.disk_limit_bytes or not config.db_path.is_file():
+                continue
+            try:
+                with crawl_lock(config):
+                    current = self.site(site['id'])
+                    config = self.site_config(current)
+                    if current['removed'] or not config.disk_limit_bytes:
+                        continue
+                    store = Store(config)
+                    try:
+                        store.recover()
+                    finally:
+                        store.close()
+            except (ArchiveError, OSError, sqlite3.Error) as error:
+                LOG.debug('quota_maintenance_deferred site=%s type=%s',
+                          config.forum_key, type(error).__name__)
+
     def schedule_tick(self,now=None):
         now=time.time() if now is None else now
+        self.maintain_quotas()
         self.drain_queue()
         for s in self.sites():
             if s['enabled'] and s['next_run']<=now and not crawl_is_running(self.site_config(s)):
@@ -3029,12 +3159,17 @@ class Hub:
 
     def refresh_snapshot(self):
         result=dict(version=VERSION,archives=0,rejected=0,pending=0,unavailable=0,deleted=0,pending_deletions=0,failures=0,sites=len(self.sites()),running=0,rows=[],failure_items=[],updated_at=datetime.now(timezone.utc).isoformat(),errors=0)
+        result['site_storage'] = {}
         for s in self.sites(include_removed=True):
             c=self.site_config(s)
+            storage = dict(disk_limit_bytes=c.disk_limit_bytes, archive_disk_bytes=0, errors=0)
+            result['site_storage'][str(s['id'])] = storage
             result['running']+=int(crawl_is_running(c))
             if not c.db_path.exists():continue
             try:
                 with readonly_db(c) as db:
+                    files, errors = archive_allocations(db, c)
+                    storage.update(archive_disk_bytes=sum(allocated_bytes(info) for _, info in files), errors=errors)
                     for key,table in [('rejected','rejected'),('pending','pending'),('unavailable','unavailable_threads'),('deleted','deleted_archives')]:result[key]+=db.execute('SELECT count(*) FROM '+table).fetchone()[0]
                     result['pending_deletions']+=db.execute('SELECT count(*) FROM deleted_archives WHERE pending=1').fetchone()[0]
                     for r in db.execute('SELECT a.*,d.published_at FROM archives a LEFT JOIN archive_dates d ON a.forum_key=d.forum_key AND a.tid=d.tid WHERE NOT EXISTS(SELECT 1 FROM deleted_archives x WHERE x.archive_id=a.id)'):
@@ -3046,6 +3181,7 @@ class Hub:
                         item['action']=c.web_base_path+route
                         result['failure_items'].append(item)
             except (sqlite3.Error,OSError,ArchiveError):
+                storage.update(archive_disk_bytes=None, errors=1)
                 result['errors']+=1;LOG.warning('site_snapshot_failed site_id=%d',s['id'])
         result['archives']=len(result['rows']);result['failures']=len(result['failure_items'])
         with self.snapshot_lock:self.snapshot_value=result
@@ -3115,7 +3251,7 @@ HUB_BODY = r'''
 <section id="login" class="auth" hidden><div class="auth-box"><div class="brand"><span class="mark">▤</span>存档</div><div class="auth-card"><h1>欢迎回来</h1><p class="muted">登录以查看存档和管理网站。</p><form id="loginForm"><div class="field"><label for="loginUser">用户名</label><input id="loginUser" autocomplete="username" required placeholder="你的用户名"></div><div class="field"><label for="loginPass">密码</label><input id="loginPass" type="password" autocomplete="current-password" required placeholder="输入密码"></div><div id="loginError" class="error" aria-live="polite"></div><button class="primary full">登录</button></form></div></div></section>
 <main id="home" hidden><div class="shell"><header class="top row between"><div class="row"><div class="brand"><span class="mark">▤</span>存档</div></div><div class="row"><button id="openSettings">⚙ 设置</button><button class="quiet" id="logout">退出</button></div></header><section class="intro row between"><div><h1>你的存档</h1><p class="muted" style="margin:0">值得保存的内容，留在自己的空间里。</p></div><button class="primary" id="crawlAll">抓取全部</button></section><p id="runStatus" class="muted small" role="status"></p><p id="pageError" class="error" role="alert"></p><section class="stats"><div class="stat"><div class="muted small">已存档帖子</div><div class="number" id="archiveCount">—</div></div><div class="stat"><div class="muted small">磁盘占用</div><div class="number" id="diskCount">—</div></div><div class="stat"><div class="muted small">监控网站</div><div class="number" id="siteCount">—</div></div><div class="stat"><div class="muted small">待处理失败</div><button class="quiet number" style="padding:0;color:#a6782b" id="failed">— <span style="font-size:12px;font-weight:400">查看 →</span></button></div></section><div class="row between toolbar"><div class="row"><select id="filter" aria-label="筛选网站"><option value="">全部网站</option></select><input id="search" type="search" placeholder="搜索帖子标题" aria-label="搜索帖子标题"></div><div class="row"><span class="muted small">每页</span><select id="pageSize" aria-label="每页数量" style="min-width:70px"><option>20</option><option>50</option><option>100</option></select></div></div><div class="table-wrap"><table><thead><tr><th>帖子标题</th><th>来源网站</th><th><button class="quiet" id="sort" style="font-size:12px;padding:0">发帖时间 ↓</button></th><th>文件大小</th></tr></thead><tbody id="posts"></tbody></table></div><div class="row between pagination"><span class="muted small" id="shown"></span><div class="row"><button id="previousPage" disabled>上一页</button><span class="small" id="pageNumber">1 / 1</span><button id="nextPage" disabled>下一页</button></div></div><footer class="footer row between"><span>存档</span><button class="quiet small" id="openAbout">关于</button></footer></div></main>
 
-<dialog id="settings" aria-labelledby="settingsTitle"><div class="dialog-head row between"><h2 id="settingsTitle">设置</h2><button class="quiet" id="closeSettings" aria-label="关闭设置">✕</button></div><nav class="tabs" aria-label="设置分类"><button data-tab="sites" class="active">网站管理</button><button data-tab="account">账户</button><button data-tab="about">关于</button></nav><div class="dialog-content"><section id="sitesTab"><div id="siteList"><div class="row between"><div><h3>监控网站</h3><div class="muted small">独立的登录凭据与抓取计划。</div></div><button class="primary" id="addSite">＋ 添加网站</button></div><div id="sites"></div><p class="help" style="margin-top:18px">修改、暂停或移除网站均不会删除已存档的帖子。</p></div><form id="siteForm" hidden><div class="row" style="margin-bottom:20px"><button type="button" class="quiet" id="backSites">← 返回</button><h3 id="editorTitle">添加网站</h3></div><div class="form-grid"><div class="field"><label for="siteName">网站名称</label><input id="siteName" required maxlength="60" placeholder="例如：摄影论坛"></div><div class="field"><label for="siteUrl">论坛 URL</label><input id="siteUrl" type="url" required placeholder="https://forum.example.com/"><p class="help">支持论坛首页或指定板块，只抓取精华帖。</p></div><div class="field wide"><label for="siteCookie">Cookie <span class="muted small">（可选）</span></label><div class="cookie-row"><input id="siteCookie" type="password" autocomplete="off" placeholder="无需登录可留空"><button type="button" id="showCookie" aria-label="显示Cookie">显示</button></div><p id="cookieHelp" class="help">仅用于此网站的请求；保存后不会回显。</p></div><div class="field"><label for="plan">抓取计划</label><select id="plan"><option value="interval">固定间隔</option><option value="daily">每天定时</option></select></div><div id="intervalFields" class="field"><label for="interval">每隔</label><div class="row"><input id="interval" type="number" value="6" min="1" max="525600" required><select id="unit" aria-label="间隔单位"><option value="hour">小时</option><option value="minute">分钟</option></select></div></div><div id="dailyFields" class="field" hidden><label for="dailyTime">每天开始时间</label><input id="dailyTime" type="time" value="03:00"><p class="help">时区：<span id="siteTimezone">服务器本地时区</span>。</p></div><div class="field"><label for="threshold">至少成功下载图片</label><div class="row"><input id="threshold" type="number" min="0" max="10000" value="5" required><span class="muted">张</span></div><p class="help">低于阈值永久跳过；不影响已有存档。</p></div><div class="field"><label>运行状态</label><label class="switch-label"><input id="enabled" type="checkbox" checked>启用此网站的自动抓取</label></div></div><div class="notice" id="urlNotice" hidden>仅在同一论坛换域名时修改 URL。若切换到另一个论坛，请添加新网站，避免混用抓取历史。</div><p class="error" id="siteError" aria-live="polite"></p><div class="editor-actions row between"><button type="button" id="cancelEdit">取消</button><button class="primary">保存网站</button></div></form></section><section id="accountTab" hidden><h3>管理员账户</h3><p class="muted small">修改密码后，其他设备上的登录将失效。</p><form id="accountForm" style="max-width:430px"><div class="field"><label for="accountName">用户名</label><input id="accountName" required minlength="3" autocomplete="username"></div><div class="field"><label for="currentPass">当前密码</label><input id="currentPass" type="password" required autocomplete="current-password"></div><div class="field"><label for="newPass">新密码</label><input id="newPass" type="password" minlength="12" required autocomplete="new-password" placeholder="至少 12 个字符"></div><div class="field"><label for="newConfirm">确认新密码</label><input id="newConfirm" type="password" required autocomplete="new-password"></div><p class="error" id="accountError" aria-live="polite"></p><button class="primary">更新账户</button></form></section><section id="aboutTab" hidden><h3>关于存档</h3><p style="margin-top:14px">保存 Discuz 论坛精华帖的主帖与图片，支持 GIF、离线阅读和增量补图。</p><p class="muted">内容来自你添加的论坛，版权归原作者及权利人所有。请在授权范围内保存和使用。</p><p class="muted small">常规抓取只保存首次快照，后续修改不会覆盖；手动补图只处理缺失图片。暂停或移除监控不会删除已有存档。阅读页面只使用本地文件。</p><p class="muted small">单脚本、Python 标准库；诊断信息可通过已登录的只读接口查看。</p><p class="small">作者：<a href="mailto:livingfree2023@outlook.com">livingfree2023@outlook.com</a></p></section></div></dialog>
+<dialog id="settings" aria-labelledby="settingsTitle"><div class="dialog-head row between"><h2 id="settingsTitle">设置</h2><button class="quiet" id="closeSettings" aria-label="关闭设置">✕</button></div><nav class="tabs" aria-label="设置分类"><button data-tab="sites" class="active">网站管理</button><button data-tab="account">账户</button><button data-tab="about">关于</button></nav><div class="dialog-content"><section id="sitesTab"><div id="siteList"><div class="row between"><div><h3>监控网站</h3><div class="muted small">独立的登录凭据与抓取计划。</div></div><button class="primary" id="addSite">＋ 添加网站</button></div><div id="sites"></div><p class="help" style="margin-top:18px">暂停或移除监控会保留存档。启用磁盘上限后，超额时会清理旧存档。</p></div><form id="siteForm" hidden><div class="row" style="margin-bottom:20px"><button type="button" class="quiet" id="backSites">← 返回</button><h3 id="editorTitle">添加网站</h3></div><div class="form-grid"><div class="field"><label for="siteName">网站名称</label><input id="siteName" required maxlength="60" placeholder="例如：摄影论坛"></div><div class="field"><label for="siteUrl">论坛 URL</label><input id="siteUrl" type="url" required placeholder="https://forum.example.com/"><p class="help">支持论坛首页或指定板块，只抓取精华帖。</p></div><div class="field wide"><label for="siteCookie">Cookie <span class="muted small">（可选）</span></label><div class="cookie-row"><input id="siteCookie" type="password" autocomplete="off" placeholder="无需登录可留空"><button type="button" id="showCookie" aria-label="显示Cookie">显示</button></div><p id="cookieHelp" class="help">仅用于此网站的请求；保存后不会回显。</p></div><div class="field"><label for="plan">抓取计划</label><select id="plan"><option value="interval">固定间隔</option><option value="daily">每天定时</option></select></div><div id="intervalFields" class="field"><label for="interval">每隔</label><div class="row"><input id="interval" type="number" value="6" min="1" max="525600" required><select id="unit" aria-label="间隔单位"><option value="hour">小时</option><option value="minute">分钟</option></select></div></div><div id="dailyFields" class="field" hidden><label for="dailyTime">每天开始时间</label><input id="dailyTime" type="time" value="03:00"><p class="help">时区：<span id="siteTimezone">服务器本地时区</span>。</p></div><div class="field"><label for="threshold">至少成功下载图片</label><div class="row"><input id="threshold" type="number" min="0" max="10000" value="5" required><span class="muted">张</span></div><p class="help">低于阈值永久跳过；不影响已有存档。</p></div><div class="field"><label for="siteDiskLimit">存档磁盘上限（GiB）</label><input id="siteDiskLimit" type="number" min="0" max="1048576" step="any" value="0" required><p class="help">0 表示不限额。超过上限时自动清理最旧的本地存档，保留抓取历史。</p></div><div class="field"><label>运行状态</label><label class="switch-label"><input id="enabled" type="checkbox" checked>启用此网站的自动抓取</label></div></div><div class="notice" id="urlNotice" hidden>仅在同一论坛换域名时修改 URL。若切换到另一个论坛，请添加新网站，避免混用抓取历史。</div><p class="error" id="siteError" aria-live="polite"></p><div class="editor-actions row between"><button type="button" id="cancelEdit">取消</button><button class="primary">保存网站</button></div></form></section><section id="accountTab" hidden><h3>管理员账户</h3><p class="muted small">修改密码后，其他设备上的登录将失效。</p><form id="accountForm" style="max-width:430px"><div class="field"><label for="accountName">用户名</label><input id="accountName" required minlength="3" autocomplete="username"></div><div class="field"><label for="currentPass">当前密码</label><input id="currentPass" type="password" required autocomplete="current-password"></div><div class="field"><label for="newPass">新密码</label><input id="newPass" type="password" minlength="12" required autocomplete="new-password" placeholder="至少 12 个字符"></div><div class="field"><label for="newConfirm">确认新密码</label><input id="newConfirm" type="password" required autocomplete="new-password"></div><p class="error" id="accountError" aria-live="polite"></p><button class="primary">更新账户</button></form></section><section id="aboutTab" hidden><h3>关于存档</h3><p style="margin-top:14px">保存 Discuz 论坛精华帖的主帖与图片，支持 GIF、离线阅读和增量补图。</p><p class="muted">内容来自你添加的论坛，版权归原作者及权利人所有。请在授权范围内保存和使用。</p><p class="muted small">常规抓取只保存首次快照，后续修改不会覆盖；手动补图只处理缺失图片。暂停或移除监控不会删除已有存档。阅读页面只使用本地文件。</p><p class="muted small">单脚本、Python 标准库；诊断信息可通过已登录的只读接口查看。</p><p class="small">作者：<a href="mailto:livingfree2023@outlook.com">livingfree2023@outlook.com</a></p></section></div></dialog>
 <dialog id="confirm" class="confirm" aria-labelledby="confirmTitle"><div class="dialog-head"><h2 id="confirmTitle">移除网站？</h2></div><div class="dialog-content"><p id="removeText"></p><div class="notice">已存档的帖子和抓取历史会保留。移除后不再自动监控此网站。</div><div class="row" style="justify-content:flex-end;margin-top:24px"><button id="cancelRemove">取消</button><button class="danger" id="doRemove">移除网站</button></div></div></dialog><dialog id="failuresDialog" aria-labelledby="failuresTitle"><div class="dialog-head row between"><h2 id="failuresTitle">失败帖子</h2><button id="closeFailures" class="quiet" aria-label="关闭失败列表">✕</button></div><div class="dialog-content"><div id="retryAllWrap"></div><div class="table-wrap"><table><thead><tr><th>标题</th><th>原因</th><th>操作</th></tr></thead><tbody id="failureRows"></tbody></table></div><p id="failureError" class="error" role="alert"></p></div></dialog><div id="toast" class="toast" role="status" hidden></div>
 '''
 
@@ -3152,7 +3288,7 @@ HUB_JS = r''''use strict';
       head.append(el('span',site.name,'site-name'),el('span',site.running?'抓取中':site.queued?'排队中':site.enabled?'已启用':'已暂停','status'+(site.running||site.queued?' busy':site.enabled?'':' off')));
       card.append(head,el('div',site.url,'site-url'));
       const meta=el('div',undefined,'site-meta');
-      [schedule(site),'Cookie '+(site.cookie_set?'已设置':'未设置'),'图片阈值 '+site.min_images+' 张'].forEach(text=>meta.append(el('span',text)));
+      [schedule(site),'Cookie '+(site.cookie_set?'已设置':'未设置'),'图片阈值 '+site.min_images+' 张','存档占用 '+(site.archive_disk_bytes==null?'—':bytes(site.archive_disk_bytes))+' / '+(site.disk_limit_bytes?bytes(site.disk_limit_bytes):'不限额')].forEach(text=>meta.append(el('span',text)));
       card.append(meta,el('p',site.enabled?'下次：'+date(site.next_run):'自动抓取已暂停','help site-next'));
       if(site.last_run)card.append(el('p','上次：'+date(typeof site.last_run==='object'?(site.last_run.finished_at||site.last_run.time):site.last_run),'help'));
       const actions=el('div',undefined,'site-actions');
@@ -3174,12 +3310,12 @@ HUB_JS = r''''use strict';
   function backSites(){$('siteForm').hidden=true;$('siteList').hidden=false;$('siteCookie').value='';$('siteCookie').type='password';$('showCookie').textContent='显示';}
   function planFields(){const daily=$('plan').value==='daily';$('dailyFields').hidden=!daily;$('intervalFields').hidden=daily;$('interval').disabled=daily;$('dailyTime').required=daily;}
   function editSite(id=null){
-    editId=id;const site=sites.find(s=>String(s.id)===String(id));$('siteForm').reset();$('siteError').textContent='';$('siteList').hidden=true;$('siteForm').hidden=false;$('editorTitle').textContent=site?'编辑网站':'添加网站';$('siteName').value=site?.name||'';$('siteUrl').value=site?.url||'';$('siteCookie').value='';$('siteCookie').type='password';$('showCookie').textContent='显示';$('siteCookie').placeholder=site?.cookie_set?'已设置 · 留空保留，输入以替换':'无需登录可留空';$('cookieHelp').textContent=site?.cookie_set?'现有 Cookie 不回显。留空保留，勾选下方可清除。':'仅用于此网站的请求；保存后不会回显。';$('plan').value=site?.plan||'interval';const minutes=Number(site?.interval_minutes||360);$('interval').value=minutes%60===0?minutes/60:minutes;$('unit').value=minutes%60===0?'hour':'minute';$('dailyTime').value=site?.daily_time||'03:00';$('threshold').value=site?.min_images??5;$('enabled').checked=site?.enabled??true;$('urlNotice').hidden=!site;$('siteTimezone').textContent=site?.timezone||sites[0]?.timezone||'UTC';$('clearCookieRow')?.remove();if(site?.cookie_set){const label=el('label',undefined,'switch-label small');label.id='clearCookieRow';const checkbox=el('input');checkbox.type='checkbox';checkbox.id='clearCookie';label.append(checkbox,document.createTextNode('清除此网站的 Cookie'));$('cookieHelp').after(label);}planFields();$('siteName').focus();
+    editId=id;const site=sites.find(s=>String(s.id)===String(id));$('siteForm').reset();$('siteError').textContent='';$('siteList').hidden=true;$('siteForm').hidden=false;$('editorTitle').textContent=site?'编辑网站':'添加网站';$('siteName').value=site?.name||'';$('siteUrl').value=site?.url||'';$('siteCookie').value='';$('siteCookie').type='password';$('showCookie').textContent='显示';$('siteCookie').placeholder=site?.cookie_set?'已设置 · 留空保留，输入以替换':'无需登录可留空';$('cookieHelp').textContent=site?.cookie_set?'现有 Cookie 不回显。留空保留，勾选下方可清除。':'仅用于此网站的请求；保存后不会回显。';$('plan').value=site?.plan||'interval';const minutes=Number(site?.interval_minutes||360);$('interval').value=minutes%60===0?minutes/60:minutes;$('unit').value=minutes%60===0?'hour':'minute';$('dailyTime').value=site?.daily_time||'03:00';$('threshold').value=site?.min_images??5;$('siteDiskLimit').value=(site?.disk_limit_bytes||0)/1073741824;$('enabled').checked=site?.enabled??true;$('urlNotice').hidden=!site;$('siteTimezone').textContent=site?.timezone||sites[0]?.timezone||'UTC';$('clearCookieRow')?.remove();if(site?.cookie_set){const label=el('label',undefined,'switch-label small');label.id='clearCookieRow';const checkbox=el('input');checkbox.type='checkbox';checkbox.id='clearCookie';label.append(checkbox,document.createTextNode('清除此网站的 Cookie'));$('cookieHelp').after(label);}planFields();$('siteName').focus();
   }
   async function run(id,button){await pending(button,async()=>{const result=await api('/api/sites/run',{id});notify(result.message||'抓取任务已提交。');await refresh();});}
   $('openSettings').addEventListener('click',()=>openSettings());$('openAbout').addEventListener('click',()=>openSettings('about'));$('closeSettings').addEventListener('click',()=>$('settings').close());$('settings').addEventListener('close',()=>{backSites();$('accountForm').reset();});document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>tab(b.dataset.tab)));
   $('addSite').addEventListener('click',()=>editSite());$('backSites').addEventListener('click',backSites);$('cancelEdit').addEventListener('click',backSites);$('plan').addEventListener('change',planFields);$('showCookie').addEventListener('click',()=>{const show=$('siteCookie').type==='password';$('siteCookie').type=show?'text':'password';$('showCookie').textContent=show?'隐藏':'显示';});
-  $('siteForm').addEventListener('submit',event=>{event.preventDefault();pending($('siteForm').querySelector('button:not([type])'),async()=>{let url;try {url=new URL($('siteUrl').value);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw new Error();}catch {throw new Error('请输入不含账号密码的 HTTP 或 HTTPS 地址。');}const data={name:$('siteName').value.trim(),url:url.href,cookie:$('siteCookie').value,clear_cookie:Boolean($('clearCookie')?.checked),enabled:$('enabled').checked,plan:$('plan').value,interval_minutes:Number($('interval').value)*($('unit').value==='hour'?60:1),daily_time:$('dailyTime').value,min_images:Number($('threshold').value)};if(editId!==null)data.id=editId;await api('/api/sites/save',data);$('siteCookie').value='';backSites();await refresh();await loadPosts();notify('网站设置已保存。');},'siteError');});
+  $('siteForm').addEventListener('submit',event=>{event.preventDefault();pending($('siteForm').querySelector('button:not([type])'),async()=>{let url;try {url=new URL($('siteUrl').value);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw new Error();}catch {throw new Error('请输入不含账号密码的 HTTP 或 HTTPS 地址。');}const data={name:$('siteName').value.trim(),url:url.href,cookie:$('siteCookie').value,clear_cookie:Boolean($('clearCookie')?.checked),enabled:$('enabled').checked,plan:$('plan').value,interval_minutes:Number($('interval').value)*($('unit').value==='hour'?60:1),daily_time:$('dailyTime').value,min_images:Number($('threshold').value),disk_limit_bytes:Math.ceil(Number($('siteDiskLimit').value)*1073741824)};if(editId!==null)data.id=editId;await api('/api/sites/save',data);$('siteCookie').value='';backSites();await refresh();await loadPosts();notify('网站设置已保存。');},'siteError');});
   $('cancelRemove').addEventListener('click',()=>$('confirm').close());$('doRemove').addEventListener('click',()=>pending($('doRemove'),async()=>{await api('/api/sites/delete',{id:removeId});$('confirm').close();await refresh();await loadPosts();notify('监控已移除，已有存档保留。');}));
   $('accountForm').addEventListener('submit',event=>{event.preventDefault();pending($('accountForm').querySelector('button'),async()=>{if($('newPass').value!==$('newConfirm').value)throw new Error('两次输入的新密码不一致。');await api('/api/account',{username:$('accountName').value.trim(),current_password:$('currentPass').value,password:$('newPass').value,confirm:$('newConfirm').value});$('accountForm').reset();location.assign(prefix+'/');},'accountError');});
   $('logout').addEventListener('click',()=>pending($('logout'),async()=>{await api('/api/logout',{});location.assign(prefix+'/login');}));

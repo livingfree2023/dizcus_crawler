@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>存档磁盘限额 · 设置原型</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; background: #f6f7f9; color: #202b39; font: 15px/1.55 system-ui, sans-serif }
+main { width: min(100% - 32px, 680px); margin: 6vh auto; background: white; border: 1px solid #e6e9ed; border-radius: 16px }
+header, section, footer { padding: 20px 26px }
+section, footer { border-top: 1px solid #e6e9ed }
+h1, h2, p { margin: 0 }
+h1 { font-size: 23px }
+h2 { font-size: 17px; margin-bottom: 12px }
+small, .muted { color: #5e6978 }
+label { display: block; font-weight: 600; margin-bottom: 6px }
+input { width: 110px; padding: 7px 10px; border: 1px solid #b9c2cb; border-radius: 7px; font: inherit }
+.field { margin-bottom: 15px }
+.help { margin-top: 7px; font-size: 13px }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap }
+meter { width: 100%; height: 16px; accent-color: #236750 }
+table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 14px }
+td, th { padding: 9px 5px; text-align: left; border-bottom: 1px solid #edf0f2 }
+th:last-child, td:last-child { text-align: right }
+.remove { color: #a02e32 }
+.keep { color: #236750 }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <small>设置原型 / 网站管理</small>
+    <h1>编辑网站 · 摄影交流</h1>
+  </header>
+  <section aria-labelledby="quota-heading">
+    <h2 id="quota-heading">存档磁盘上限</h2>
+    <div class="row"><p>当前存档占用</p><strong>8 GiB</strong></div>
+    <meter id="usage" min="0" max="10" value="8" aria-label="当前占用相对上限"></meter>
+    <div class="field">
+      <label for="limit">此网站的上限</label>
+      <input id="limit" type="number" inputmode="decimal" min="0" max="999999" step="any" value="10" required> GiB
+      <p class="help muted">0 表示不限额。超额时按发帖时间优先删除旧存档，保留抓取历史。</p>
+    </div>
+  </section>
+  <section aria-labelledby="preview-heading">
+    <h2 id="preview-heading">清理预览</h2>
+    <div class="field">
+      <label for="incoming">模拟新帖大小</label>
+      <input id="incoming" type="number" inputmode="decimal" min="0" max="999999" step="any" value="3" required> GiB
+    </div>
+    <p id="result" role="status"></p>
+    <table>
+      <thead><tr><th scope="col">帖子</th><th scope="col">占用</th><th scope="col">处理结果</th></tr></thead>
+      <tbody id="preview"></tbody>
+    </table>
+  </section>
+  <footer><small>示例数据。调整上限或新帖大小，即可查看每篇帖子的处理结果。</small></footer>
+</main>
+<script>
+const existing = [
+  { title: '清晨拍摄手记', size: 3 },
+  { title: '山野摄影路线', size: 3 },
+  { title: '旧镜头保养笔记', size: 2 }
+];
+
+function planStorage(limit, incoming) {
+  const oversized = Boolean(limit && incoming > limit);
+  const rows = existing.map(post => ({ ...post, action: '保留' }));
+  if (incoming) {
+    rows.unshift({ title: '刚抓取的新帖', size: incoming, action: oversized ? '超过单篇上限，跳过' : '存档' });
+  }
+  let total = rows.filter(post => post.action !== '超过单篇上限，跳过')
+    .reduce((sum, post) => sum + post.size, 0);
+  let removed = 0;
+  if (limit) {
+    for (const post of [...rows].reverse()) {
+      if (total <= limit) break;
+      if (post.action !== '保留') continue;
+      post.action = '清理';
+      total -= post.size;
+      removed++;
+    }
+  }
+  return { rows, oversized, total, removed };
+}
+
+const limitInput = document.querySelector('#limit');
+const incomingInput = document.querySelector('#incoming');
+const preview = document.querySelector('#preview');
+const result = document.querySelector('#result');
+const meter = document.querySelector('#usage');
+const display = value => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 }).format(value);
+
+function render() {
+  preview.replaceChildren();
+  if (!limitInput.validity.valid || !incomingInput.validity.valid) {
+    result.textContent = '请输入有效的非负数值。';
+    return;
+  }
+  const limit = limitInput.valueAsNumber;
+  const plan = planStorage(limit, incomingInput.valueAsNumber);
+  meter.hidden = limit === 0;
+  meter.max = limit || 10;
+  result.textContent = (plan.oversized ? '新帖超过本站上限，无法存档。' : '')
+    + '预计占用 ' + display(plan.total) + ' GiB' + (limit ? ' / ' + display(limit) + ' GiB' : '（不限额）')
+    + '，清理 ' + plan.removed + ' 篇旧存档。';
+  for (const post of plan.rows) {
+    const row = preview.insertRow();
+    row.insertCell().textContent = post.title;
+    row.insertCell().textContent = display(post.size) + ' GiB';
+    const status = row.insertCell();
+    status.textContent = post.action;
+    status.className = post.action === '存档' || post.action === '保留' ? 'keep' : 'remove';
+  }
+}
+
+limitInput.addEventListener('input', render);
+incomingInput.addEventListener('input', render);
+render();
+</script>
+</body>
+</html>

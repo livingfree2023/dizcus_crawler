@@ -35,3 +35,5 @@ O_NOFOLLOW/O_NONBLOCK打开regular file；UTF8增量解析128KiB块，白名单�
 ## 部署与离线
 
 --install/uninstall仅操作固定marker unit，服务普通账号运行，解释器/路径/权限探针和systemd-analyze verify先行。安装web.enabled=true时两个服务常驻；卸载保留数据。管理部署不在config放用户密码或网站Cookie。HTTPS交由既有代理/Tunnel，secure_cookie须true。PWA按base_path隔离，只缓存中性离线资源，不缓存登录业务内容。
+
+每站磁盘限额按已登记本地 HTML 分配空间统计。后台快照记录 site_storage。归档和补图写入临时文件后先检查单篇大小，成功发布后按发帖时间（缺失时使用归档时间）清理；删除前比对摘要并交由删除日志恢复。调度器每 30 秒在站点锁下处理存量超额与待恢复记录，包括暂停站点。修改限额与本站任务互斥，避免活动任务使用旧限额删除存档。
