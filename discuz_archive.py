@@ -40,7 +40,8 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit, quo
 from urllib.request import Request, build_opener, HTTPCookieProcessor, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 
-VERSION = '2.0.3'
+VERSION = '2.0.4'
+PURGE_DAYS = (0, 30, 90, 180)
 LOG = logging.getLogger('discuz-archive')
 TRACE = secrets.token_hex(6)
 VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
@@ -2856,6 +2857,8 @@ class Hub:
         self.closed = threading.Event()
         self.snapshot_lock = threading.Lock()
         self.snapshot_value = dict(version=VERSION,archives=0,rejected=0,pending=0,unavailable=0,deleted=0,pending_deletions=0,failures=0,sites=0,running=0,rows=[],failure_items=[],updated_at=None,errors=0)
+        # Rows deleted since the last snapshot began; hidden at once so the list never shows a deleted post.
+        self.hidden_rows = {}
         with self.db() as db:
             existing = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if existing and 'hub_meta' not in existing:
@@ -3060,6 +3063,69 @@ class Hub:
         LOG.info('site_saved site_id=%d',site_id)
         return site_id
 
+    def purge_candidates(self,db,days,now=None):
+        """Undeleted archives older than days, by publication date, else archive date; 0 selects all."""
+        if db.execute('PRAGMA user_version').fetchone()[0] < 7:
+            raise ArchiveError('存档数据库版本过旧，请先运行一次抓取')
+        cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=days)
+        rows = db.execute('SELECT a.id,a.archived_at,d.published_at FROM archives a LEFT JOIN archive_dates d '
+                          'ON d.forum_key=a.forum_key AND d.tid=a.tid LEFT JOIN deleted_archives x ON x.archive_id=a.id '
+                          'WHERE x.archive_id IS NULL OR x.pending=1 ORDER BY a.id').fetchall()
+        selected = []
+        for row in rows:
+            if not days:
+                selected.append(row['id']);continue
+            stamp = None
+            for value in (row['published_at'], row['archived_at']):
+                try:
+                    stamp = datetime.fromisoformat(str(value).replace(' ', 'T'))
+                    break
+                except (TypeError, ValueError):
+                    continue
+            if stamp is None:
+                continue
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            if stamp < cutoff:
+                selected.append(row['id'])
+        return selected
+
+    def purge_site(self,site_id,days,preview=False):
+        if type(site_id)is not int or site_id<1:raise ArchiveError('无效的网站 ID')
+        if type(days)is not int or days not in PURGE_DAYS:raise ArchiveError('无效的天数')
+        if type(preview)is not bool:raise ArchiveError('无效的预览选项')
+        site=self.site(site_id)
+        if site['removed']:raise ArchiveError('网站不存在或已移除')
+        c=self.site_config(site)
+        if not c.db_path.is_file():return dict(matched=0,deleted=0,failed=0)
+        if preview:
+            with readonly_db(c) as db:return dict(matched=len(self.purge_candidates(db,days)),deleted=0,failed=0)
+        try:lock=crawl_lock(c);lock.__enter__()
+        except ArchiveError:raise ArchiveError('此网站有任务正在运行，请等任务结束后再批量删除') from None
+        deleted=[];failed=0
+        try:
+            store=Store(c)
+            try:
+                store.recover()
+                candidates=self.purge_candidates(store.db,days)
+                for archive_id in candidates:
+                    try:
+                        if store.delete_archive(archive_id):deleted.append(archive_id)
+                    except (ArchiveError,OSError,sqlite3.Error) as error:
+                        failed+=1
+                        LOG.warning('purge_delete_failed site_id=%d archive_id=%d type=%s',site_id,archive_id,type(error).__name__)
+            finally:store.close()
+        finally:lock.__exit__(None,None,None)
+        self.hide_rows(site_id,deleted)
+        self.disks.refresh()
+        LOG.info('site_purged site_id=%d days=%d matched=%d deleted=%d failed=%d',site_id,days,len(candidates),len(deleted),failed)
+        return dict(matched=len(candidates),deleted=len(deleted),failed=failed)
+
+    def hide_rows(self,site_id,archive_ids):
+        now=time.monotonic()
+        with self.snapshot_lock:
+            for archive_id in archive_ids:self.hidden_rows[str(site_id)+'-'+str(archive_id)]=now
+
     def remove_site(self,site_id):
         if type(site_id)is not int:raise ArchiveError('无效的网站 ID')
         with self.db() as db:
@@ -3173,6 +3239,7 @@ class Hub:
                 except ArchiveError:continue
 
     def refresh_snapshot(self):
+        started=time.monotonic()
         result=dict(version=VERSION,archives=0,rejected=0,pending=0,unavailable=0,deleted=0,pending_deletions=0,failures=0,sites=len(self.sites()),running=0,rows=[],failure_items=[],updated_at=datetime.now(timezone.utc).isoformat(),errors=0)
         result['site_storage'] = {}
         for s in self.sites(include_removed=True):
@@ -3199,10 +3266,18 @@ class Hub:
                 storage.update(archive_disk_bytes=None, errors=1)
                 result['errors']+=1;LOG.warning('site_snapshot_failed site_id=%d',s['id'])
         result['archives']=len(result['rows']);result['failures']=len(result['failure_items'])
-        with self.snapshot_lock:self.snapshot_value=result
+        with self.snapshot_lock:
+            self.snapshot_value=result
+            # A snapshot that began after a deletion already excludes it.
+            self.hidden_rows={key:when for key,when in self.hidden_rows.items() if when>=started}
 
     def snapshot(self):
-        with self.snapshot_lock:return dict(self.snapshot_value)
+        with self.snapshot_lock:
+            value=dict(self.snapshot_value)
+            if self.hidden_rows:
+                value['rows']=[row for row in value['rows'] if row['id'] not in self.hidden_rows]
+                value['archives']=len(value['rows'])
+            return value
 
     def background(self):
         def refresh():
@@ -3257,7 +3332,7 @@ def run_sites_once(config):
 
 
 HUB_STYLE = r'''
-:root{--bg:#f6f7f9;--card:#fff;--line:#e6e9ed;--ink:#202b39;--muted:#75808e;--accent:#236750;--soft:#e9f3ee;--red:#b24646}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}button,input,select{font:inherit}button{cursor:pointer;border:1px solid var(--line);background:white;border-radius:8px;padding:8px 14px;color:var(--ink)}button:hover{background:#f3f5f7}button.primary{background:var(--accent);border-color:var(--accent);color:white}button.danger{color:var(--red)}button.quiet{border:0;background:none;color:var(--muted)}button:focus-visible,a:focus-visible{outline:3px solid #8db8ab;outline-offset:2px}input,select{width:100%;border:1px solid #dce1e7;border-radius:8px;padding:10px 12px;background:white;color:var(--ink)}input:focus,select:focus{outline:2px solid #b4d6c7;border-color:var(--accent)}label{display:block;font-weight:550;margin-bottom:7px}h1,h2,h3,p{margin-top:0}h1{font-size:27px;letter-spacing:-.6px;margin-bottom:7px}h2{font-size:21px;margin:0}h3{font-size:16px;margin:0}a{color:var(--accent);text-decoration:none}.muted{color:var(--muted)}.small{font-size:12px}.row{display:flex;align-items:center;gap:12px}.between{justify-content:space-between}.stack{display:grid;gap:18px}.hidden,[hidden]{display:none!important}.brand{font-weight:700;letter-spacing:-.3px;font-size:18px}.mark{display:inline-grid;place-items:center;background:var(--accent);color:white;width:29px;height:29px;border-radius:8px;margin-right:9px}.shell{max-width:1160px;margin:auto;padding:0 32px}.top{height:86px;border-bottom:1px solid var(--line)}.tag{font-size:11px;padding:2px 8px;border-radius:5px;background:#edf0f4;color:var(--muted);font-weight:400}.intro{padding:39px 0 23px}.stats{display:grid;grid-template-columns:repeat(4,1fr);background:white;border:1px solid var(--line);border-radius:12px;margin-bottom:26px}.stat{padding:22px 25px;border-right:1px solid var(--line)}.stat:last-child{border:0}.number{font-size:26px;letter-spacing:-.5px;font-weight:600}.toolbar{margin-bottom:15px;flex-wrap:wrap}.toolbar select{width:auto;min-width:140px;padding:8px 12px}.toolbar input{width:235px;padding:8px 12px}.table-wrap{background:white;border:1px solid var(--line);border-radius:12px;overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap}th{text-align:left;font-size:12px;font-weight:500;color:var(--muted);background:#fafbfc}td,th{padding:16px 21px;border-bottom:1px solid var(--line)}tr:last-child td{border-bottom:0}.post-title{font-weight:550;color:var(--ink)}.status{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--accent)}.status:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.status.off{color:var(--muted)}.status.busy{color:#a6782b}.pagination{padding:18px 0}.footer{border-top:1px solid var(--line);margin-top:38px;padding:18px 0;color:var(--muted);font-size:12px}.auth{min-height:calc(100vh - 58px);display:grid;place-items:center;padding:40px 20px}.auth-box{width:430px;max-width:100%}.auth-card{background:white;border:1px solid var(--line);border-radius:16px;padding:35px;box-shadow:0 12px 45px #25304706;margin-top:27px}.auth-card h1{font-size:25px}.field{margin:18px 0}.help{font-size:12px;color:var(--muted);margin:6px 0 0}.full{width:100%}.error{color:var(--red);font-size:12px;min-height:18px}.auth-foot{text-align:center;color:var(--muted);font-size:12px;margin:20px 0}dialog{border:1px solid var(--line);border-radius:16px;padding:0;box-shadow:0 25px 90px #16233425;color:var(--ink);width:850px;max-width:calc(100vw - 32px);max-height:90vh}dialog::backdrop{background:#17242f66;backdrop-filter:blur(3px)}.dialog-head{padding:24px 28px 18px;border-bottom:1px solid var(--line)}.tabs{display:flex;gap:22px;padding:0 28px;border-bottom:1px solid var(--line)}.tabs button{border:0;border-radius:0;padding:14px 0;color:var(--muted);background:none;border-bottom:2px solid transparent}.tabs button.active{color:var(--accent);border-bottom-color:var(--accent)}.dialog-content{padding:25px 28px;max-height:65vh;overflow:auto}.site{border:1px solid var(--line);border-radius:10px;padding:18px;margin-top:14px}.site-name{font-weight:650}.site-url{font-size:12px;color:var(--muted);overflow-wrap:anywhere;margin:3px 0 13px}.site-meta{display:flex;gap:20px;font-size:12px;color:var(--muted);flex-wrap:wrap}.site-actions{display:flex;gap:5px;margin-top:15px}.site-actions button{font-size:12px;padding:5px 11px}.notice{background:#f4f7f6;border:1px solid #e3ebe6;border-radius:8px;padding:12px 15px;font-size:12px;color:#52685c}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 20px}.form-grid .wide{grid-column:1/-1}.editor-actions{border-top:1px solid var(--line);padding-top:18px;margin-top:24px}.cookie-row{display:flex;gap:8px}.cookie-row input{min-width:0}.switch-label{display:flex;align-items:center;gap:9px;font-weight:400}.switch-label input{width:auto;accent-color:var(--accent)}.confirm{width:430px}.toast{position:fixed;bottom:30px;left:50%;transform:translateX(-50%);background:#233e33;color:white;border-radius:9px;padding:12px 22px;z-index:5;box-shadow:0 5px 25px #0002}.proto-nav{font-size:12px;text-align:center;padding:15px;color:var(--muted)}.proto-nav a{margin:0 8px}.demo-note{font-size:12px;color:var(--muted);margin-bottom:16px}.empty{text-align:center;padding:40px;color:var(--muted)}@media(max-width:700px){.shell{padding:0 18px}.top{height:72px}.stats{grid-template-columns:1fr 1fr}.stat{padding:15px 18px}.stat:nth-child(2){border-right:0}.stat:nth-child(-n+2){border-bottom:1px solid var(--line)}.intro{padding-top:26px}.intro.row{align-items:flex-start}.intro h1{font-size:23px}.intro .muted{font-size:12px}.toolbar input{flex:1;width:140px}.dialog-content{padding:20px}.dialog-head{padding:20px}.tabs{padding:0 20px}.form-grid{grid-template-columns:1fr}.form-grid .wide{grid-column:auto}.auth-card{padding:27px}.top .tag{display:none}.site-meta{gap:10px}.intro>button{white-space:nowrap}td,th{padding:13px 16px}}
+:root{--bg:#f6f7f9;--card:#fff;--line:#e6e9ed;--ink:#202b39;--muted:#75808e;--accent:#236750;--soft:#e9f3ee;--red:#b24646}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}button,input,select{font:inherit}button{cursor:pointer;border:1px solid var(--line);background:white;border-radius:8px;padding:8px 14px;color:var(--ink)}button:hover{background:#f3f5f7}button.primary{background:var(--accent);border-color:var(--accent);color:white}button.danger{color:var(--red)}button.quiet{border:0;background:none;color:var(--muted)}button:focus-visible,a:focus-visible{outline:3px solid #8db8ab;outline-offset:2px}input,select{width:100%;border:1px solid #dce1e7;border-radius:8px;padding:10px 12px;background:white;color:var(--ink)}input:focus,select:focus{outline:2px solid #b4d6c7;border-color:var(--accent)}label{display:block;font-weight:550;margin-bottom:7px}h1,h2,h3,p{margin-top:0}h1{font-size:27px;letter-spacing:-.6px;margin-bottom:7px}h2{font-size:21px;margin:0}h3{font-size:16px;margin:0}a{color:var(--accent);text-decoration:none}.muted{color:var(--muted)}.small{font-size:12px}.row{display:flex;align-items:center;gap:12px}.between{justify-content:space-between}.stack{display:grid;gap:18px}.hidden,[hidden]{display:none!important}.brand{font-weight:700;letter-spacing:-.3px;font-size:18px}.mark{display:inline-grid;place-items:center;background:var(--accent);color:white;width:29px;height:29px;border-radius:8px;margin-right:9px}.shell{max-width:1160px;margin:auto;padding:0 32px}.top{height:86px;border-bottom:1px solid var(--line)}.tag{font-size:11px;padding:2px 8px;border-radius:5px;background:#edf0f4;color:var(--muted);font-weight:400}.intro{padding:39px 0 23px}.stats{display:grid;grid-template-columns:repeat(4,1fr);background:white;border:1px solid var(--line);border-radius:12px;margin-bottom:26px}.stat{padding:22px 25px;border-right:1px solid var(--line)}.stat:last-child{border:0}.number{font-size:26px;letter-spacing:-.5px;font-weight:600}.toolbar{margin-bottom:15px;flex-wrap:wrap}.toolbar select{width:auto;min-width:140px;padding:8px 12px}.toolbar input{width:235px;padding:8px 12px}.table-wrap{background:white;border:1px solid var(--line);border-radius:12px;overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap}th{text-align:left;font-size:12px;font-weight:500;color:var(--muted);background:#fafbfc}td,th{padding:16px 21px;border-bottom:1px solid var(--line)}tr:last-child td{border-bottom:0}.post-title{font-weight:550;color:var(--ink)}.status{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--accent)}.status:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.status.off{color:var(--muted)}.status.busy{color:#a6782b}.pagination{padding:18px 0}.footer{border-top:1px solid var(--line);margin-top:38px;padding:18px 0;color:var(--muted);font-size:12px}.auth{min-height:calc(100vh - 58px);display:grid;place-items:center;padding:40px 20px}.auth-box{width:430px;max-width:100%}.auth-card{background:white;border:1px solid var(--line);border-radius:16px;padding:35px;box-shadow:0 12px 45px #25304706;margin-top:27px}.auth-card h1{font-size:25px}.field{margin:18px 0}.help{font-size:12px;color:var(--muted);margin:6px 0 0}.full{width:100%}.error{color:var(--red);font-size:12px;min-height:18px}.auth-foot{text-align:center;color:var(--muted);font-size:12px;margin:20px 0}dialog{border:1px solid var(--line);border-radius:16px;padding:0;box-shadow:0 25px 90px #16233425;color:var(--ink);width:850px;max-width:calc(100vw - 32px);max-height:90vh}dialog::backdrop{background:#17242f66;backdrop-filter:blur(3px)}.dialog-head{padding:24px 28px 18px;border-bottom:1px solid var(--line)}.tabs{display:flex;gap:22px;padding:0 28px;border-bottom:1px solid var(--line)}.tabs button{border:0;border-radius:0;padding:14px 0;color:var(--muted);background:none;border-bottom:2px solid transparent}.tabs button.active{color:var(--accent);border-bottom-color:var(--accent)}.dialog-content{padding:25px 28px;max-height:65vh;overflow:auto}.site{border:1px solid var(--line);border-radius:10px;padding:18px;margin-top:14px}.site-name{font-weight:650}.site-url{font-size:12px;color:var(--muted);overflow-wrap:anywhere;margin:3px 0 13px}.site-meta{display:flex;gap:20px;font-size:12px;color:var(--muted);flex-wrap:wrap}.site-actions{display:flex;flex-wrap:wrap;gap:5px;margin-top:15px}.site-actions button{font-size:12px;padding:5px 11px}.notice{background:#f4f7f6;border:1px solid #e3ebe6;border-radius:8px;padding:12px 15px;font-size:12px;color:#52685c}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 20px}.form-grid .wide{grid-column:1/-1}.editor-actions{border-top:1px solid var(--line);padding-top:18px;margin-top:24px}.cookie-row{display:flex;gap:8px}.cookie-row input{min-width:0}.switch-label{display:flex;align-items:center;gap:9px;font-weight:400}.switch-label input{width:auto;accent-color:var(--accent)}.confirm{width:430px}.toast{position:fixed;bottom:30px;left:50%;transform:translateX(-50%);background:#233e33;color:white;border-radius:9px;padding:12px 22px;z-index:5;box-shadow:0 5px 25px #0002}.proto-nav{font-size:12px;text-align:center;padding:15px;color:var(--muted)}.proto-nav a{margin:0 8px}.demo-note{font-size:12px;color:var(--muted);margin-bottom:16px}.empty{text-align:center;padding:40px;color:var(--muted)}@media(max-width:700px){.shell{padding:0 18px}.top{height:72px}.stats{grid-template-columns:1fr 1fr}.stat{padding:15px 18px}.stat:nth-child(2){border-right:0}.stat:nth-child(-n+2){border-bottom:1px solid var(--line)}.intro{padding-top:26px}.intro.row{align-items:flex-start}.intro h1{font-size:23px}.intro .muted{font-size:12px}.toolbar input{flex:1;width:140px}.dialog-content{padding:20px}.dialog-head{padding:20px}.tabs{padding:0 20px}.form-grid{grid-template-columns:1fr}.form-grid .wide{grid-column:auto}.auth-card{padding:27px}.top .tag{display:none}.site-meta{gap:10px}.intro>button{white-space:nowrap}td,th{padding:13px 16px}}
 
 button:disabled{cursor:default;opacity:.5}a.post-title:hover{text-decoration:underline}.stats .number{font-variant-numeric:tabular-nums}.site-actions{flex-wrap:wrap}.site-next{overflow-wrap:anywhere}.failure-link{white-space:normal;overflow-wrap:anywhere}.stats .number .small{font-weight:400}.dialog-content .table-wrap td{white-space:normal}.dialog-content .table-wrap{margin-top:16px}#runStatus{min-height:20px}.post-title{overflow-wrap:anywhere}@media(max-width:700px){.toolbar>.row{flex-wrap:wrap}.toolbar input{min-width:130px}#runStatus{line-height:1.7}}'''
 
@@ -3267,7 +3342,7 @@ HUB_BODY = r'''
 <main id="home" hidden><div class="shell"><header class="top row between"><div class="row"><div class="brand"><span class="mark">▤</span>存档</div></div><div class="row"><button id="openSettings">⚙ 设置</button><button class="quiet" id="logout">退出</button></div></header><section class="intro row between"><div><h1>你的存档</h1><p class="muted" style="margin:0">值得保存的内容，留在自己的空间里。</p></div><button class="primary" id="crawlAll">抓取全部</button></section><p id="runStatus" class="muted small" role="status"></p><p id="pageError" class="error" role="alert"></p><section class="stats"><div class="stat"><div class="muted small">已存档帖子</div><div class="number" id="archiveCount">—</div></div><div class="stat"><div class="muted small">磁盘占用</div><div class="number" id="diskCount">—</div></div><div class="stat"><div class="muted small">监控网站</div><div class="number" id="siteCount">—</div></div><div class="stat"><div class="muted small">待处理失败</div><button class="quiet number" style="padding:0;color:#a6782b" id="failed">— <span style="font-size:12px;font-weight:400">查看 →</span></button></div></section><div class="row between toolbar"><div class="row"><select id="filter" aria-label="筛选网站"><option value="">全部网站</option></select><input id="search" type="search" placeholder="搜索帖子标题" aria-label="搜索帖子标题"></div><div class="row"><span class="muted small">每页</span><select id="pageSize" aria-label="每页数量" style="min-width:70px"><option>20</option><option>50</option><option>100</option></select></div></div><div class="table-wrap"><table><thead><tr><th>帖子标题</th><th>来源网站</th><th><button class="quiet" id="sort" style="font-size:12px;padding:0">发帖时间 ↓</button></th><th>文件大小</th></tr></thead><tbody id="posts"></tbody></table></div><div class="row between pagination"><span class="muted small" id="shown"></span><div class="row"><button id="previousPage" disabled>上一页</button><span class="small" id="pageNumber">1 / 1</span><button id="nextPage" disabled>下一页</button></div></div><footer class="footer row between"><span>存档</span><button class="quiet small" id="openAbout">关于</button></footer></div></main>
 
 <dialog id="settings" aria-labelledby="settingsTitle"><div class="dialog-head row between"><h2 id="settingsTitle">设置</h2><button class="quiet" id="closeSettings" aria-label="关闭设置">✕</button></div><nav class="tabs" aria-label="设置分类"><button data-tab="sites" class="active">网站管理</button><button data-tab="reading">阅读</button><button data-tab="account">账户</button><button data-tab="about">关于</button></nav><div class="dialog-content"><section id="sitesTab"><div id="siteList"><div class="row between"><div><h3>监控网站</h3><div class="muted small">独立的登录凭据与抓取计划。</div></div><button class="primary" id="addSite">＋ 添加网站</button></div><div id="sites"></div><p class="help" style="margin-top:18px">暂停或移除监控会保留存档。启用磁盘上限后，超额时会清理旧存档。</p></div><form id="siteForm" hidden><div class="row" style="margin-bottom:20px"><button type="button" class="quiet" id="backSites">← 返回</button><h3 id="editorTitle">添加网站</h3></div><div class="form-grid"><div class="field"><label for="siteName">网站名称</label><input id="siteName" required maxlength="60" placeholder="例如：摄影论坛"></div><div class="field"><label for="siteUrl">论坛 URL</label><input id="siteUrl" type="url" required placeholder="https://forum.example.com/"><p class="help">支持论坛首页或指定板块，只抓取精华帖。</p></div><div class="field wide"><label for="siteCookie">Cookie <span class="muted small">（可选）</span></label><div class="cookie-row"><input id="siteCookie" type="password" autocomplete="off" placeholder="无需登录可留空"><button type="button" id="showCookie" aria-label="显示Cookie">显示</button></div><p id="cookieHelp" class="help">仅用于此网站的请求；保存后不会回显。</p></div><div class="field"><label for="plan">抓取计划</label><select id="plan"><option value="interval">固定间隔</option><option value="daily">每天定时</option></select></div><div id="intervalFields" class="field"><label for="interval">每隔</label><div class="row"><input id="interval" type="number" value="6" min="1" max="525600" required><select id="unit" aria-label="间隔单位"><option value="hour">小时</option><option value="minute">分钟</option></select></div></div><div id="dailyFields" class="field" hidden><label for="dailyTime">每天开始时间</label><input id="dailyTime" type="time" value="03:00"><p class="help">时区：<span id="siteTimezone">服务器本地时区</span>。</p></div><div class="field"><label for="threshold">至少成功下载图片</label><div class="row"><input id="threshold" type="number" min="0" max="10000" value="5" required><span class="muted">张</span></div><p class="help">低于阈值永久跳过；不影响已有存档。</p></div><div class="field"><label for="siteDiskLimit">存档磁盘上限（GiB）</label><input id="siteDiskLimit" type="number" min="0" max="1048576" step="any" value="0" required><p class="help">0 表示不限额。超过上限时自动清理最旧的本地存档，保留抓取历史。</p></div><div class="field"><label>运行状态</label><label class="switch-label"><input id="enabled" type="checkbox" checked>启用此网站的自动抓取</label></div></div><div class="notice" id="urlNotice" hidden>仅在同一论坛换域名时修改 URL。若切换到另一个论坛，请添加新网站，避免混用抓取历史。</div><p class="error" id="siteError" aria-live="polite"></p><div class="editor-actions row between"><button type="button" id="cancelEdit">取消</button><button class="primary">保存网站</button></div></form></section><section id="readingTab" hidden><h3>阅读</h3><p class="muted small">对所有网站的帖子生效，只改变阅读页面的显示，不修改存档文件或下载内容。</p><div class="field"><label class="switch-label"><input id="hidePostText" type="checkbox">隐藏帖子正文文字，只显示图片</label><p class="help">修改后立即保存。</p></div><p class="error" id="readingError" aria-live="polite"></p></section><section id="accountTab" hidden><h3>管理员账户</h3><p class="muted small">修改密码后，其他设备上的登录将失效。</p><form id="accountForm" style="max-width:430px"><div class="field"><label for="accountName">用户名</label><input id="accountName" required minlength="3" autocomplete="username"></div><div class="field"><label for="currentPass">当前密码</label><input id="currentPass" type="password" required autocomplete="current-password"></div><div class="field"><label for="newPass">新密码</label><input id="newPass" type="password" minlength="12" required autocomplete="new-password" placeholder="至少 12 个字符"></div><div class="field"><label for="newConfirm">确认新密码</label><input id="newConfirm" type="password" required autocomplete="new-password"></div><p class="error" id="accountError" aria-live="polite"></p><button class="primary">更新账户</button></form></section><section id="aboutTab" hidden><h3>关于存档</h3><p style="margin-top:14px">保存 Discuz 论坛精华帖的主帖与图片，支持 GIF、离线阅读和增量补图。</p><p class="muted">内容来自你添加的论坛，版权归原作者及权利人所有。请在授权范围内保存和使用。</p><p class="muted small">常规抓取只保存首次快照，后续修改不会覆盖；手动补图只处理缺失图片。暂停或移除监控不会删除已有存档。阅读页面只使用本地文件。</p><p class="muted small">单脚本、Python 标准库；诊断信息可通过已登录的只读接口查看。</p><p class="small">作者：<a href="mailto:livingfree2023@outlook.com">livingfree2023@outlook.com</a></p></section></div></dialog>
-<dialog id="confirm" class="confirm" aria-labelledby="confirmTitle"><div class="dialog-head"><h2 id="confirmTitle">移除网站？</h2></div><div class="dialog-content"><p id="removeText"></p><div class="notice">已存档的帖子和抓取历史会保留。移除后不再自动监控此网站。</div><div class="row" style="justify-content:flex-end;margin-top:24px"><button id="cancelRemove">取消</button><button class="danger" id="doRemove">移除网站</button></div></div></dialog><dialog id="failuresDialog" aria-labelledby="failuresTitle"><div class="dialog-head row between"><h2 id="failuresTitle">失败帖子</h2><button id="closeFailures" class="quiet" aria-label="关闭失败列表">✕</button></div><div class="dialog-content"><div id="retryAllWrap"></div><div class="table-wrap"><table><thead><tr><th>标题</th><th>原因</th><th>操作</th></tr></thead><tbody id="failureRows"></tbody></table></div><p id="failureError" class="error" role="alert"></p></div></dialog><div id="toast" class="toast" role="status" hidden></div>
+<dialog id="confirm" class="confirm" aria-labelledby="confirmTitle"><div class="dialog-head"><h2 id="confirmTitle">移除网站？</h2></div><div class="dialog-content"><p id="removeText"></p><div class="notice">已存档的帖子和抓取历史会保留。移除后不再自动监控此网站。</div><div class="row" style="justify-content:flex-end;margin-top:24px"><button id="cancelRemove">取消</button><button class="danger" id="doRemove">移除网站</button></div></div></dialog><dialog id="purgeDialog" class="confirm" aria-labelledby="purgeTitle"><div class="dialog-head"><h2 id="purgeTitle">批量删除存档</h2></div><div class="dialog-content"><p id="purgeText"></p><div class="field"><label for="purgeDays">删除范围</label><select id="purgeDays"><option value="180">180 天以前的帖子</option><option value="90">90 天以前的帖子</option><option value="30">30 天以前的帖子</option><option value="0">全部帖子（0 天）</option></select><p class="help">按发帖时间计算；发帖时间未知时按存档时间。</p></div><p id="purgeCount" class="small" aria-live="polite"></p><div class="notice">删除本地 HTML 后不可撤销。抓取历史保留，不会自动重新下载。</div><p class="error" id="purgeError" aria-live="polite"></p><div class="row" style="justify-content:flex-end;margin-top:24px"><button id="cancelPurge">取消</button><button class="danger" id="doPurge" disabled>删除</button></div></div></dialog><dialog id="failuresDialog" aria-labelledby="failuresTitle"><div class="dialog-head row between"><h2 id="failuresTitle">失败帖子</h2><button id="closeFailures" class="quiet" aria-label="关闭失败列表">✕</button></div><div class="dialog-content"><div id="retryAllWrap"></div><div class="table-wrap"><table><thead><tr><th>标题</th><th>原因</th><th>操作</th></tr></thead><tbody id="failureRows"></tbody></table></div><p id="failureError" class="error" role="alert"></p></div></dialog><div id="toast" class="toast" role="status" hidden></div>
 '''
 
 HUB_JS = r''''use strict';
@@ -3275,7 +3350,7 @@ HUB_JS = r''''use strict';
   const $ = id => document.getElementById(id);
   const config = document.body.dataset;
   const prefix = config.prefix || '';
-  let csrf = config.csrf || '', sites = [], username = '', editId = null, removeId = null;
+  let csrf = config.csrf || '', sites = [], username = '', editId = null, removeId = null, purgeId = null, purgeSerial = 0;
   let page = 1, count = 0, ascending = false, listRequest = 0, refreshing = false, searchTimer, toastTimer;
   const el = (tag, text, cls) => {const n=document.createElement(tag); if(text!==undefined)n.textContent=text; if(cls)n.className=cls; return n;};
   const message = error => error instanceof Error ? error.message : String(error);
@@ -3311,6 +3386,7 @@ HUB_JS = r''''use strict';
       action('编辑',()=>editSite(site.id));
       action(site.enabled?'暂停':'启用',b=>pending(b,async()=>{await api('/api/sites/save',{id:site.id,name:site.name,url:site.url,cookie:'',clear_cookie:false,enabled:!site.enabled,plan:site.plan,interval_minutes:site.interval_minutes,daily_time:site.daily_time,min_images:site.min_images});await refresh();notify(site.enabled?'已暂停，已有存档保留。':'已启用自动抓取。');}));
       action(site.running?'抓取中':site.queued?'排队中':'立即抓取',b=>run(site.id,b),site.running||site.queued);
+      action('批量删除',()=>openPurge(site),false,true);
       action('移除',()=>{removeId=site.id;$('removeText').textContent='停止监控「'+site.name+'」？';$('confirm').showModal();},false,true);
       card.append(actions);container.append(card);
     }
@@ -3333,6 +3409,10 @@ HUB_JS = r''''use strict';
   $('siteForm').addEventListener('submit',event=>{event.preventDefault();pending($('siteForm').querySelector('button:not([type])'),async()=>{let url;try {url=new URL($('siteUrl').value);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw new Error();}catch {throw new Error('请输入不含账号密码的 HTTP 或 HTTPS 地址。');}const data={name:$('siteName').value.trim(),url:url.href,cookie:$('siteCookie').value,clear_cookie:Boolean($('clearCookie')?.checked),enabled:$('enabled').checked,plan:$('plan').value,interval_minutes:Number($('interval').value)*($('unit').value==='hour'?60:1),daily_time:$('dailyTime').value,min_images:Number($('threshold').value),disk_limit_bytes:Math.ceil(Number($('siteDiskLimit').value)*1073741824)};if(editId!==null)data.id=editId;await api('/api/sites/save',data);$('siteCookie').value='';backSites();await refresh();await loadPosts();notify('网站设置已保存。');},'siteError');});
   $('cancelRemove').addEventListener('click',()=>$('confirm').close());$('doRemove').addEventListener('click',()=>pending($('doRemove'),async()=>{await api('/api/sites/delete',{id:removeId});$('confirm').close();await refresh();await loadPosts();notify('监控已移除，已有存档保留。');}));
   $('hidePostText').addEventListener('change',()=>{const box=$('hidePostText'),value=box.checked;pending(box,async()=>{try {const result=await api('/api/preferences',{hide_post_text:value});box.checked=Boolean(result.preferences?.hide_post_text);notify(box.checked?'已隐藏帖子正文文字。':'已显示帖子正文文字。');}catch(error){box.checked=!value;throw error;}},'readingError');});
+  function openPurge(site){purgeId=site.id;$('purgeText').textContent='删除「'+site.name+'」的本地存档。';$('purgeDays').value='180';$('purgeError').textContent='';$('purgeDialog').showModal();previewPurge();}
+  async function previewPurge(){const serial=++purgeSerial;$('doPurge').disabled=true;$('doPurge').textContent='删除';$('purgeCount').textContent='正在统计…';try {const result=await api('/api/sites/purge',{id:purgeId,days:Number($('purgeDays').value),preview:true});if(serial!==purgeSerial)return;const n=Number(result.matched)||0;$('purgeCount').textContent=n?'将删除 '+n+' 篇存档。':'没有符合条件的存档。';$('doPurge').textContent=n?'删除 '+n+' 篇':'删除';$('doPurge').disabled=!n;}catch(error){if(serial===purgeSerial){$('purgeCount').textContent='';$('purgeError').textContent=message(error);}}}
+  $('purgeDays').addEventListener('change',()=>{$('purgeError').textContent='';previewPurge();});$('cancelPurge').addEventListener('click',()=>$('purgeDialog').close());$('purgeDialog').addEventListener('close',()=>{purgeSerial++;});
+  $('doPurge').addEventListener('click',()=>pending($('doPurge'),async()=>{const result=await api('/api/sites/purge',{id:purgeId,days:Number($('purgeDays').value)});$('purgeDialog').close();await refresh();await loadPosts();notify('已删除 '+result.deleted+' 篇存档'+(result.failed?'，'+result.failed+' 篇失败，请查看日志':'')+'。');},'purgeError'));
   $('accountForm').addEventListener('submit',event=>{event.preventDefault();pending($('accountForm').querySelector('button'),async()=>{if($('newPass').value!==$('newConfirm').value)throw new Error('两次输入的新密码不一致。');await api('/api/account',{username:$('accountName').value.trim(),current_password:$('currentPass').value,password:$('newPass').value,confirm:$('newConfirm').value});$('accountForm').reset();location.assign(prefix+'/');},'accountError');});
   $('logout').addEventListener('click',()=>pending($('logout'),async()=>{await api('/api/logout',{});location.assign(prefix+'/login');}));
   $('filter').addEventListener('change',()=>{page=1;loadPosts();});$('search').addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{page=1;loadPosts();},250);});$('sort').addEventListener('click',()=>{ascending=!ascending;page=1;$('sort').textContent='发帖时间 '+(ascending?'↑':'↓');loadPosts();});$('pageSize').addEventListener('change',()=>{page=1;loadPosts();});$('previousPage').addEventListener('click',()=>{if(page>1){page--;loadPosts();}});$('nextPage').addEventListener('click',()=>{page++;loadPosts();});$('crawlAll').addEventListener('click',()=>run('all',$('crawlAll')));
@@ -3463,7 +3543,15 @@ def make_hub_server(config):
             handler=make_web_server(c,handler_only=True,session_csrf=self.hub_session['csrf'],shared_disks=hub.disks,shared_manual=HubManual(hub,site['id']),hide_text=not post and hub.hide_post_text())
             self.path=c.web_base_path+match[2]+('?' + query if query else '')
             delegate=object.__new__(handler);delegate.__dict__=self.__dict__
-            return handler.do_POST(delegate) if post else handler.route(delegate)
+            if not post:return handler.route(delegate)
+            result=handler.do_POST(delegate)
+            deleted=re.fullmatch(r'/api/post/(\d+)/delete',match[2])
+            if deleted:
+                try:
+                    with readonly_db(c) as db:
+                        if archive_deleted(db,int(deleted[1])):hub.hide_rows(site['id'],[int(deleted[1])])
+                except (ArchiveError,sqlite3.Error):pass
+            return result
 
         def do_POST(self):
             self.close_connection=True
@@ -3518,6 +3606,9 @@ def make_hub_server(config):
             if path=='/api/sites/save':return self.json({'ok':True,'id':hub.save_site(values)})
             if path=='/api/sites/delete':
                 hub.remove_site(values.get('id'));return self.json({'ok':True})
+            if path=='/api/sites/purge':
+                result=hub.purge_site(values.get('id'),values.get('days'),values.get('preview',False))
+                return self.json(dict(result,ok=True))
             if path in {'/api/sites/run','/api/failures/retry-all'}:
                 target=values.get('id','all');accepted=[];busy=[]
                 if target!='all' and (type(target)is not int or target<1):raise ArchiveError('无效的网站 ID')

@@ -32,3 +32,5 @@
 - 每站磁盘限额：`specs/2026-12-01-site-disk-limit/`。
 
 - 全局隐藏帖子正文文字（设置 → 阅读）：`specs/2026-12-08-hide-post-text/`。
+
+- 批量删除与删除后列表即时隐藏：`specs/2026-12-08-batch-delete/`。
