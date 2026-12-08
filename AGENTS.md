@@ -30,3 +30,4 @@
 - 首次初始化令牌表单：`specs/2026-11-30-setup-token-form/`（2.0.1，只更新服务，保留数据）。
 
 - 每站磁盘限额：`specs/2026-12-01-site-disk-limit/`。
+- 批量删除与删除后列表即时隐藏：`specs/2026-12-08-batch-delete/`。
