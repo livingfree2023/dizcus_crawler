@@ -356,6 +356,82 @@ class PostUXAndFavoritesHTTPTests(unittest.TestCase):
             post_body = self.request(server, f'/post/{site_id}-{r1["id"]}')[2]
             self.assertIn('原帖作者：Alice'.encode('utf-8'), post_body)
 
+    def test_stop_crawl_cancels_running_task_and_clears_queue(self):
+        import threading
+        import time
+        from unittest.mock import patch
+
+        with running_hub(self.config) as server:
+            self.setup(server)
+            site_id = self.add_site(server, 'Slow Forum', 'https://slow.example.org/')
+            home = self.request(server, '/')[2]
+            self.assertIn(b'id="stopCrawl"', home)
+
+            started = threading.Event()
+            cancelled = threading.Event()
+
+            def fake_crawl(cfg, *, _lock_held=False):
+                started.set()
+                try:
+                    a._sleep_cancelable(cfg, 10.0)
+                except a.CrawlCancelled:
+                    cancelled.set()
+                    raise
+                return dict(boards=0, pages=0, archived=0, rejected=0, skipped=0, failed=0)
+
+            with patch.object(a, 'crawl', side_effect=fake_crawl):
+                status, _, body = self.post(server, '/api/sites/run', {'id': site_id})
+                self.assertEqual(status, 202, body)
+                self.assertTrue(started.wait(timeout=3.0))
+
+                # Also enqueue a task to ensure stop clears pending queue items too.
+                server.hub.enqueue(site_id)
+
+                status, _, stop_body = self.post(server, '/api/sites/stop', {'id': 'all'})
+                self.assertEqual(status, 200, stop_body)
+                payload = json.loads(stop_body)
+                self.assertTrue(payload['ok'])
+                self.assertIn(site_id, payload['stopped'])
+                self.assertEqual(payload['cleared_queue'], 1)
+                self.assertTrue(cancelled.wait(timeout=3.0))
+
+                # Wait briefly for worker cleanup and lock release.
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline and a.crawl_is_running(server.hub.site_config(server.hub.site(site_id))):
+                    time.sleep(0.05)
+                self.assertFalse(a.crawl_is_running(server.hub.site_config(server.hub.site(site_id))))
+
+    def test_size_limits_configuration_validation_and_persistence(self):
+        with running_hub(self.config) as server:
+            self.setup(server)
+            site_id = self.add_site(server, 'Limit Site', 'https://limit.example.org/')
+
+            # Defaults are 256 MiB / 32 MiB and UI exposes inputs.
+            home = self.request(server, '/')[2]
+            self.assertIn(b'id="maxPostMiB"', home)
+            self.assertIn(b'id="maxImageMiB"', home)
+            data = json.loads(self.request(server, '/api/sites')[2])
+            self.assertEqual(data['limits'], {'max_post_bytes': 256 * 1024 * 1024, 'max_image_bytes': 32 * 1024 * 1024})
+
+            # Reject invalid values (post < image, too small, non-int, bad csrf, unauth).
+            self.assertEqual(self.post(server, '/api/limits', {'max_post_bytes': 16 * 1024 * 1024, 'max_image_bytes': 32 * 1024 * 1024})[0], 400)
+            self.assertEqual(self.post(server, '/api/limits', {'max_post_bytes': 100, 'max_image_bytes': 100})[0], 400)
+            self.assertEqual(self.post(server, '/api/limits', {'max_post_bytes': '512', 'max_image_bytes': 32 * 1024 * 1024})[0], 400)
+            self.assertEqual(self.post(server, '/api/limits', {'max_post_bytes': 512 * 1024 * 1024, 'max_image_bytes': 64 * 1024 * 1024}, csrf='bad')[0], 403)
+            self.assertEqual(self.post(server, '/api/limits', {'max_post_bytes': 512 * 1024 * 1024, 'max_image_bytes': 64 * 1024 * 1024}, cookie='')[0], 401)
+
+            # Save valid custom limits and verify site_config picks them up immediately.
+            status, _, res = self.post(server, '/api/limits', {'max_post_bytes': 512 * 1024 * 1024, 'max_image_bytes': 64 * 1024 * 1024})
+            self.assertEqual(status, 200, res)
+            self.assertEqual(json.loads(res)['limits'], {'max_post_bytes': 512 * 1024 * 1024, 'max_image_bytes': 64 * 1024 * 1024})
+            cfg = server.hub.site_config(server.hub.site(site_id))
+            self.assertEqual(cfg.max_post_bytes, 512 * 1024 * 1024)
+            self.assertEqual(cfg.max_image_bytes, 64 * 1024 * 1024)
+
+        # Persists across Hub restarts.
+        with running_hub(self.config) as server:
+            self.assertEqual(server.hub.size_limits(), {'max_post_bytes': 512 * 1024 * 1024, 'max_image_bytes': 64 * 1024 * 1024})
+
 
 del Base
 
