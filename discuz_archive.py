@@ -857,6 +857,7 @@ STYLE += '''
 .fav-all-btn,.danger-link{font:inherit;font-size:13px;padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:#fff;cursor:pointer;color:var(--ink)}
 .fav-all-btn:hover{background:#f4f7f5;border-color:#c6d5cc}.fav-all-btn.is-all{color:#9a6b00;border-color:#ead38a;background:#fffbf0}
 .danger-link{color:#a73535;border-color:#ebd4d4}.danger-link:hover{background:#fdf4f4}
+.danger-link.is-armed{background:#a73535;border-color:#a73535;color:#fff}.danger-link.is-armed:hover{background:#8f2b2b}
 .fav-all-btn:disabled,.danger-link:disabled{opacity:.5;cursor:default}
 .post-info{margin:0 0 22px;border:1px solid var(--line);border-radius:8px;background:#fafbfa;font-size:13px}
 .post-info summary{padding:9px 14px;color:var(--muted);user-select:none;list-style:none;display:flex;align-items:center;gap:8px}
@@ -872,11 +873,8 @@ STYLE += '''
 .img-fav-btn.is-fav{color:#f6c445;background:rgba(24,34,29,.84)}
 .img-fav-btn:hover{transform:scale(1.08)}
 @media(hover:none){.img-fav-btn{opacity:.88}}
-main.is-deleting .post-body,main.is-deleting .post-info,main.is-deleting h1{opacity:.25;pointer-events:none;transition:opacity .2s}
-.undo-bar,.post-toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#233e33;color:#fff;border-radius:10px;padding:12px 18px;font-size:14px;display:flex;align-items:center;gap:14px;box-shadow:0 8px 28px rgba(0,0,0,.22);z-index:20;max-width:calc(100vw - 32px)}
-.undo-bar button{font:inherit;font-size:13px;font-weight:600;padding:5px 12px;border:0;border-radius:6px;background:#f6c445;color:#1e2b22;cursor:pointer}
-.undo-bar button:hover{background:#ffcf54}
-.undo-bar[hidden],.post-toast[hidden]{display:none!important}
+.post-toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#233e33;color:#fff;border-radius:10px;padding:12px 18px;font-size:14px;display:flex;align-items:center;gap:14px;box-shadow:0 8px 28px rgba(0,0,0,.22);z-index:20;max-width:calc(100vw - 32px)}
+.post-toast[hidden]{display:none!important}
 '''
 CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
 STYLE += '''
@@ -2718,10 +2716,8 @@ def render_post_controls(config,prefix,row,manifest,dead,csrf,state,info,*,hide_
         details += '<p id="crawl-status" class="muted" role="status">'+html.escape(state['message'])+'</p>'
     if hide_text:
         details += '<p class="muted" id="text-hidden-note">正文文字已隐藏，仅显示图片。可在首页「设置 → 阅读」中切换。</p>'
-    undo_bar = ('<div id="undo-delete-bar" class="undo-bar" role="status" hidden>'
-                '<span id="undo-delete-msg"></span><button type="button" id="undo-delete-btn">撤销</button></div>'
-                '<div id="post-toast" class="post-toast" role="status" hidden></div>')
-    return top+'<details class="post-info"><summary>帖子信息与工具'+summary_badge+'</summary><div class="post-info-body">'+details+'</div></details>'+undo_bar
+    toast = '<div id="post-toast" class="post-toast" role="status" hidden></div>'
+    return top+'<details class="post-info"><summary>帖子信息与工具'+summary_badge+'</summary><div class="post-info-body">'+details+'</div></details>'+toast
 
 
 def make_web_server(config: Config, *, handler_only=False, session_csrf=None, shared_disks=None, shared_manual=None, hide_text=False, shared_favorites=None, site_id=0, site_name=''):
@@ -3031,14 +3027,12 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
                     "(()=>{"
                     "const toast=document.getElementById('post-toast');let toastTimer;"
                     "function notify(t){if(!toast)return;toast.textContent=t;toast.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>toast.hidden=true,3000);}"
-                    "const delBtn=document.getElementById('quick-delete-btn'),bar=document.getElementById('undo-delete-bar'),msg=document.getElementById('undo-delete-msg'),undoBtn=document.getElementById('undo-delete-btn');"
-                    "if(delBtn&&bar&&msg&&undoBtn){"
-                    "const main=document.querySelector('main');let pending=false,timer=null,tick=null,left=5;"
-                    "const delBody=()=>new URLSearchParams({csrf:delBtn.dataset.csrf,confirm:'delete'}).toString();"
-                    "async function commitDelete(){if(!pending)return;pending=false;clearTimeout(timer);clearInterval(tick);bar.hidden=true;try{const r=await fetch(delBtn.dataset.deleteUrl,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:delBody()});if(r.ok||r.status===410){location.assign(delBtn.dataset.backUrl);return;}const t=await r.text();throw new Error(t||('删除失败（'+r.status+'）'));}catch(e){main?.classList.remove('is-deleting');delBtn.disabled=false;notify(e.message||'删除失败');}}"
-                    "delBtn.addEventListener('click',()=>{if(pending)return;pending=true;left=5;delBtn.disabled=true;main?.classList.add('is-deleting');msg.textContent='已删除此存档，'+left+' 秒内可撤销';bar.hidden=false;tick=setInterval(()=>{left--;if(left>0)msg.textContent='已删除此存档，'+left+' 秒内可撤销';},1000);timer=setTimeout(commitDelete,5000);});"
-                    "undoBtn.addEventListener('click',()=>{if(!pending)return;pending=false;clearTimeout(timer);clearInterval(tick);bar.hidden=true;main?.classList.remove('is-deleting');delBtn.disabled=false;notify('已撤销删除');});"
-                    "window.addEventListener('pagehide',()=>{if(!pending)return;pending=false;clearTimeout(timer);clearInterval(tick);try{navigator.sendBeacon(delBtn.dataset.deleteUrl,new Blob([delBody()],{type:'application/x-www-form-urlencoded'}));}catch{}});"
+                    "const delBtn=document.getElementById('quick-delete-btn');"
+                    "if(delBtn){"
+                    "let armed=false,armTimer=null;"
+                    "const disarm=()=>{armed=false;clearTimeout(armTimer);delBtn.classList.remove('is-armed');delBtn.textContent='删除';};"
+                    "delBtn.addEventListener('click',async()=>{if(delBtn.disabled)return;if(!armed){armed=true;delBtn.classList.add('is-armed');delBtn.textContent='确认删除';armTimer=setTimeout(disarm,4000);return;}clearTimeout(armTimer);armed=false;delBtn.disabled=true;delBtn.textContent='删除中…';try{const r=await fetch(delBtn.dataset.deleteUrl,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:delBtn.dataset.csrf,confirm:'delete'}).toString()});if(r.ok||r.status===410){location.assign(delBtn.dataset.backUrl);return;}const t=await r.text();throw new Error(t||('删除失败（'+r.status+'）'));}catch(e){delBtn.disabled=false;disarm();notify(e.message||'删除失败');}});"
+                    "delBtn.addEventListener('blur',()=>{if(armed)disarm();});"
                     "}"
                     "const favAll=document.getElementById('fav-all-btn'),body=document.querySelector('.post-body');"
                     "function syncFavAll(){if(!favAll)return;const btns=Array.from(document.querySelectorAll('.img-fav-btn'));if(!btns.length){favAll.hidden=true;return;}favAll.hidden=false;const all=btns.every(b=>b.classList.contains('is-fav'));favAll.classList.toggle('is-all',all);favAll.textContent=all?('★ 已收藏全部 ('+btns.length+')'):('☆ 收藏全部 ('+btns.length+')');}"

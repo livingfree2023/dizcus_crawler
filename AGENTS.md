@@ -35,4 +35,4 @@
 
 - 批量删除与删除后列表即时隐藏：`specs/2026-12-08-batch-delete/`。
 
-- Post 页面精简、5 秒撤销删除与图片收藏（磁盘限额豁免与主页画廊）：`specs/2026-12-15-post-ux-and-favorites/`。
+- Post 页面精简、同按钮二次点击删除与图片收藏（磁盘限额豁免与主页画廊）：`specs/2026-12-15-post-ux-and-favorites/`。

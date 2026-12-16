@@ -139,22 +139,23 @@ class PostUXAndFavoritesHTTPTests(unittest.TestCase):
             self.assertIn(b'id="favCountBadge"', home)
             self.assertIn(b'id="favoritesDialog"', home)
 
-            # 2. Post page has streamlined top bar, collapsed details, undo bar, and hover star buttons.
+            # 2. Post page has streamlined top bar, collapsed details, two-click delete button, and hover star buttons.
             post_url = f'/post/{site_id}-{row["id"]}'
             status, _, body = self.request(server, post_url)
             self.assertEqual(status, 200)
             self.assertIn(b'<details class="post-info">', body)
             self.assertIn(b'id="quick-delete-btn"', body)
-            self.assertIn(b'id="undo-delete-bar"', body)
+            self.assertNotIn(b'id="undo-delete-bar"', body)
             self.assertIn(b'id="fav-all-btn"', body)
             self.assertIn(b'class="img-fav-wrap"', body)
             self.assertIn(b'class="img-fav-btn"', body)
 
-            # Verify app.js contains 5-second undo delete and favorite handlers.
+            # Verify app.js contains two-click armed delete and favorite handlers (no undo).
             status, _, app_js = self.request(server, f'/s/{site_id}/app.js')
             self.assertEqual(status, 200)
-            self.assertIn(b'setTimeout(commitDelete,5000)', app_js)
-            self.assertIn(b'undo-delete-btn', app_js)
+            self.assertIn(b'is-armed', app_js)
+            self.assertIn('确认删除'.encode('utf-8'), app_js)
+            self.assertNotIn(b'undo-delete-btn', app_js)
             self.assertIn(b'img-fav-btn', app_js)
 
             # 3. Auth / CSRF / Origin checks on favorite endpoints.
