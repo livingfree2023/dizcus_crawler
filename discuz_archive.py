@@ -859,12 +859,16 @@ STYLE += '''
 .danger-link{color:#a73535;border-color:#ebd4d4}.danger-link:hover{background:#fdf4f4}
 .danger-link.is-armed{background:#a73535;border-color:#a73535;color:#fff}.danger-link.is-armed:hover{background:#8f2b2b}
 .fav-all-btn:disabled,.danger-link:disabled{opacity:.5;cursor:default}
-.post-info{margin:0 0 22px;border:1px solid var(--line);border-radius:8px;background:#fafbfa;font-size:13px}
-.post-info summary{padding:9px 14px;color:var(--muted);user-select:none;list-style:none;display:flex;align-items:center;gap:8px}
-.post-info summary::-webkit-details-marker{display:none}
-.post-info summary::before{content:"▸";font-size:11px;transition:transform .15s}
-.post-info[open] summary::before{transform:rotate(90deg)}
-.post-info-body{padding:10px 14px 14px;border-top:1px solid var(--line)}
+.post-info,.post-text-fold{margin:0 0 18px;border:1px solid var(--line);border-radius:8px;background:#fafbfa;font-size:13px}
+.post-info summary,.post-text-fold summary{padding:9px 14px;color:var(--muted);user-select:none;list-style:none;display:flex;align-items:center;gap:8px}
+.post-info summary::-webkit-details-marker,.post-text-fold summary::-webkit-details-marker{display:none}
+.post-info summary::before,.post-text-fold summary::before{content:"▸";font-size:11px;transition:transform .15s}
+.post-info[open] summary::before,.post-text-fold[open] summary::before{transform:rotate(90deg)}
+.post-info-body,.post-text-body{padding:10px 14px 14px;border-top:1px solid var(--line)}
+.post-text-body{font-size:15px;line-height:1.85;background:#fff;border-radius:0 0 8px 8px}
+.post-text-body :empty{display:none}
+.post-body.text-folded{display:flex;flex-direction:column}
+.post-body.text-folded>.post-text-fold{order:-1}
 .post-info-body p{margin:0 0 8px}.post-info-body p:last-child{margin-bottom:0}
 .img-fav-wrap{position:relative;display:block;width:fit-content;max-width:100%;margin:20px auto}
 .img-fav-wrap img{display:block;max-width:100%;height:auto;margin:0}
@@ -2538,11 +2542,15 @@ class InlineArchiveParser(HTMLParser):
     blocked_tags = {'head','title','script','style','iframe','object','embed','svg','math','form',
                     'button','input','textarea','select','template','noscript','audio','video','canvas'}
 
-    def __init__(self, emit, hide_text=False, favorited_hashes=None):
+    def __init__(self, emit, hide_text=False, favorited_hashes=None, fold_text=False):
         super().__init__(convert_charrefs=True)
         self.emit = emit
         self.hide_text = hide_text
         self.favorited_hashes = favorited_hashes
+        self.fold_text = fold_text and not hide_text
+        self.folded = []
+        self.folded_bytes = 0
+        self.has_folded_text = False
         self.image_index = 0
         self.blocked = []
         self.stack = []
@@ -2550,9 +2558,18 @@ class InlineArchiveParser(HTMLParser):
         self.meta_depth = 0
         self.meta_tail = ''
 
+    def _emit_content(self, text):
+        if not self.fold_text:
+            self.emit(text)
+        elif self.folded_bytes < 2*1024*1024:
+            self.folded.append(text)
+            self.folded_bytes += len(text)
+
     def flush_meta(self):
         if self.meta_tail:
-            self.emit(html.escape(self.meta_tail,quote=False))
+            if self.fold_text and self.meta_tail.strip():
+                self.has_folded_text = True
+            self._emit_content(html.escape(self.meta_tail,quote=False))
             self.meta_tail = ''
 
     def handle_starttag(self,tag,attrs):
@@ -2620,8 +2637,10 @@ class InlineArchiveParser(HTMLParser):
                       ' data-img-idx="'+str(idx)+'" data-img-hash="'+sha+'"'
                       ' aria-label="'+label+'" title="'+label+'" aria-pressed="'+('true' if is_fav else 'false')+'">'
                       +('★' if is_fav else '☆')+'</button></span>')
-        else:
+        elif tag == 'img':
             self.emit('<'+output_tag+attributes+'>')
+        else:
+            self._emit_content('<'+output_tag+attributes+'>')
         if tag not in VOID:
             self.stack.append((tag,output_tag,is_meta))
             self.meta_depth += int(is_meta)
@@ -2636,7 +2655,7 @@ class InlineArchiveParser(HTMLParser):
             self.flush_meta()
             while len(self.stack)>match:
                 _,output_tag,is_meta = self.stack.pop()
-                self.emit('</'+output_tag+'>')
+                self._emit_content('</'+output_tag+'>')
                 self.meta_depth -= int(is_meta)
 
     def handle_startendtag(self,tag,attrs):
@@ -2650,19 +2669,24 @@ class InlineArchiveParser(HTMLParser):
                 data = (self.meta_tail+data).replace('发短消息','')
                 self.meta_tail = data[-3:]
                 data = data[:-3]
-            self.emit(html.escape(data,quote=False))
+            if self.fold_text and data.strip():
+                self.has_folded_text = True
+            self._emit_content(html.escape(data,quote=False))
 
     def close(self):
         super().close()
         self.flush_meta()
         while self.stack:
             _,tag,_ = self.stack.pop()
-            self.emit('</'+tag+'>')
+            self._emit_content('</'+tag+'>')
+        if self.fold_text and self.has_folded_text:
+            self.emit('<details class="post-text-fold"><summary>原帖文字</summary>'
+                      '<div class="post-text-body">'+''.join(self.folded)+'</div></details>')
 
 
-def stream_archive(src, emit, max_pending=64*1024*1024, hide_text=False, favorited_hashes=None):
+def stream_archive(src, emit, max_pending=64*1024*1024, hide_text=False, favorited_hashes=None, fold_text=False):
     decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
-    parser = InlineArchiveParser(emit, hide_text, favorited_hashes=favorited_hashes)
+    parser = InlineArchiveParser(emit, hide_text, favorited_hashes=favorited_hashes, fold_text=fold_text)
     while chunk := src.read(128*1024):
         parser.feed(decoder.decode(chunk))
         if len(parser.rawdata)>max_pending:
@@ -2769,7 +2793,8 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
 
         def send_inline(self,src,title,controls,archive_id):
             marker = b'<!--reader-content-->'
-            body_class = 'post-body text-hidden' if hide_text else 'post-body'
+            fold_text = not hide_text
+            body_class = 'post-body text-hidden' if hide_text else 'post-body text-folded'
             page = shell(title,controls+'<section class="'+body_class+'"><!--reader-content--></section>',web=True,base_path=prefix)
             before,after = page.rsplit(marker,1)
             fav = get_favorites(create=False)
@@ -2783,7 +2808,7 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
                 self.wfile.write(before)
                 stream_archive(src,lambda text:self.wfile.write(text.encode('utf-8')),
                                max_pending=config.max_image_bytes*4//3+2*1024*1024,hide_text=hide_text,
-                               favorited_hashes=favorited)
+                               favorited_hashes=favorited,fold_text=fold_text)
                 self.wfile.write(after)
             except (BrokenPipeError,ConnectionResetError):
                 LOG.debug('reader_disconnected archive_id=%s',archive_id)
@@ -3791,7 +3816,7 @@ HUB_BODY = r'''
 <main id="home" hidden><div class="shell"><header class="top row between"><div class="row"><div class="brand"><span class="mark">▤</span>存档</div></div><div class="row"><button id="openFavorites">★ 收藏图片 <span id="favCountBadge" class="tag">0</span></button><button id="openSettings">⚙ 设置</button><button class="quiet" id="logout">退出</button></div></header><section class="intro row between"><div><h1>你的存档</h1><p class="muted" style="margin:0">值得保存的内容，留在自己的空间里。</p></div><button class="primary" id="crawlAll">抓取全部</button></section><p id="runStatus" class="muted small" role="status"></p><p id="pageError" class="error" role="alert"></p><section class="stats"><div class="stat"><div class="muted small">已存档帖子</div><div class="number" id="archiveCount">—</div></div><div class="stat"><div class="muted small">磁盘占用</div><div class="number" id="diskCount">—</div></div><div class="stat"><div class="muted small">监控网站</div><div class="number" id="siteCount">—</div></div><div class="stat"><div class="muted small">待处理失败</div><button class="quiet number" style="padding:0;color:#a6782b" id="failed">— <span style="font-size:12px;font-weight:400">查看 →</span></button></div></section><div class="row between toolbar"><div class="row"><select id="filter" aria-label="筛选网站"><option value="">全部网站</option></select><input id="search" type="search" placeholder="搜索帖子标题" aria-label="搜索帖子标题"></div><div class="row"><span class="muted small">每页</span><select id="pageSize" aria-label="每页数量" style="min-width:70px"><option>20</option><option>50</option><option>100</option></select></div></div><div class="table-wrap"><table><thead><tr><th>帖子标题</th><th>来源网站</th><th><button class="quiet" id="sort" style="font-size:12px;padding:0">发帖时间 ↓</button></th><th>文件大小</th></tr></thead><tbody id="posts"></tbody></table></div><div class="row between pagination"><span class="muted small" id="shown"></span><div class="row"><button id="previousPage" disabled>上一页</button><span class="small" id="pageNumber">1 / 1</span><button id="nextPage" disabled>下一页</button></div></div><footer class="footer row between"><span>存档</span><button class="quiet small" id="openAbout">关于</button></footer></div></main>
 
 <dialog id="settings" aria-labelledby="settingsTitle"><div class="dialog-head row between"><h2 id="settingsTitle">设置</h2><button class="quiet" id="closeSettings" aria-label="关闭设置">✕</button></div><nav class="tabs" aria-label="设置分类"><button data-tab="sites" class="active">网站管理</button><button data-tab="reading">阅读</button><button data-tab="account">账户</button><button data-tab="about">关于</button></nav><div class="dialog-content"><section id="sitesTab"><div id="siteList"><div class="row between"><div><h3>监控网站</h3><div class="muted small">独立的登录凭据与抓取计划。</div></div><button class="primary" id="addSite">＋ 添加网站</button></div><div id="sites"></div><p class="help" style="margin-top:18px">暂停或移除监控会保留存档。启用磁盘上限后，超额时会清理旧存档。</p></div><form id="siteForm" hidden><div class="row" style="margin-bottom:20px"><button type="button" class="quiet" id="backSites">← 返回</button><h3 id="editorTitle">添加网站</h3></div><div class="form-grid"><div class="field"><label for="siteName">网站名称</label><input id="siteName" required maxlength="60" placeholder="例如：摄影论坛"></div><div class="field"><label for="siteUrl">论坛 URL</label><input id="siteUrl" type="url" required placeholder="https://forum.example.com/"><p class="help">支持论坛首页或指定板块，只抓取精华帖。</p></div><div class="field wide"><label for="siteCookie">Cookie <span class="muted small">（可选）</span></label><div class="cookie-row"><input id="siteCookie" type="password" autocomplete="off" placeholder="无需登录可留空"><button type="button" id="showCookie" aria-label="显示Cookie">显示</button></div><p id="cookieHelp" class="help">仅用于此网站的请求；保存后不会回显。</p></div><div class="field"><label for="plan">抓取计划</label><select id="plan"><option value="interval">固定间隔</option><option value="daily">每天定时</option></select></div><div id="intervalFields" class="field"><label for="interval">每隔</label><div class="row"><input id="interval" type="number" value="6" min="1" max="525600" required><select id="unit" aria-label="间隔单位"><option value="hour">小时</option><option value="minute">分钟</option></select></div></div><div id="dailyFields" class="field" hidden><label for="dailyTime">每天开始时间</label><input id="dailyTime" type="time" value="03:00"><p class="help">时区：<span id="siteTimezone">服务器本地时区</span>。</p></div><div class="field"><label for="threshold">至少成功下载图片</label><div class="row"><input id="threshold" type="number" min="0" max="10000" value="5" required><span class="muted">张</span></div><p class="help">低于阈值永久跳过；不影响已有存档。</p></div><div class="field"><label for="siteDiskLimit">存档磁盘上限（GiB）</label><input id="siteDiskLimit" type="number" min="0" max="1048576" step="any" value="0" required><p class="help">0 表示不限额。超过上限时自动清理最旧的本地存档，保留抓取历史。</p></div><div class="field"><label>运行状态</label><label class="switch-label"><input id="enabled" type="checkbox" checked>启用此网站的自动抓取</label></div></div><div class="notice" id="urlNotice" hidden>仅在同一论坛换域名时修改 URL。若切换到另一个论坛，请添加新网站，避免混用抓取历史。</div><p class="error" id="siteError" aria-live="polite"></p><div class="editor-actions row between"><button type="button" id="cancelEdit">取消</button><button class="primary">保存网站</button></div></form></section><section id="readingTab" hidden><h3>阅读</h3><p class="muted small">对所有网站的帖子生效，只改变阅读页面的显示，不修改存档文件或下载内容。</p><div class="field"><label class="switch-label"><input id="hidePostText" type="checkbox">隐藏帖子正文文字，只显示图片</label><p class="help">修改后立即保存。</p></div><p class="error" id="readingError" aria-live="polite"></p></section><section id="accountTab" hidden><h3>管理员账户</h3><p class="muted small">修改密码后，其他设备上的登录将失效。</p><form id="accountForm" style="max-width:430px"><div class="field"><label for="accountName">用户名</label><input id="accountName" required minlength="3" autocomplete="username"></div><div class="field"><label for="currentPass">当前密码</label><input id="currentPass" type="password" required autocomplete="current-password"></div><div class="field"><label for="newPass">新密码</label><input id="newPass" type="password" minlength="12" required autocomplete="new-password" placeholder="至少 12 个字符"></div><div class="field"><label for="newConfirm">确认新密码</label><input id="newConfirm" type="password" required autocomplete="new-password"></div><p class="error" id="accountError" aria-live="polite"></p><button class="primary">更新账户</button></form></section><section id="aboutTab" hidden><h3>关于存档</h3><p style="margin-top:14px">保存 Discuz 论坛精华帖的主帖与图片，支持 GIF、离线阅读和增量补图。</p><p class="muted">内容来自你添加的论坛，版权归原作者及权利人所有。请在授权范围内保存和使用。</p><p class="muted small">常规抓取只保存首次快照，后续修改不会覆盖；手动补图只处理缺失图片。暂停或移除监控不会删除已有存档。阅读页面只使用本地文件。</p><p class="muted small">单脚本、Python 标准库；诊断信息可通过已登录的只读接口查看。</p><p class="small">作者：<a href="mailto:livingfree2023@outlook.com">livingfree2023@outlook.com</a></p></section></div></dialog>
-<dialog id="confirm" class="confirm" aria-labelledby="confirmTitle"><div class="dialog-head"><h2 id="confirmTitle">移除网站？</h2></div><div class="dialog-content"><p id="removeText"></p><div class="notice">已存档的帖子和抓取历史会保留。移除后不再自动监控此网站。</div><div class="row" style="justify-content:flex-end;margin-top:24px"><button id="cancelRemove">取消</button><button class="danger" id="doRemove">移除网站</button></div></div></dialog><dialog id="purgeDialog" class="confirm" aria-labelledby="purgeTitle"><div class="dialog-head"><h2 id="purgeTitle">批量删除存档</h2></div><div class="dialog-content"><p id="purgeText"></p><div class="field"><label for="purgeDays">删除范围</label><select id="purgeDays"><option value="180">180 天以前的帖子</option><option value="90">90 天以前的帖子</option><option value="30">30 天以前的帖子</option><option value="0">全部帖子（0 天）</option></select><p class="help">按发帖时间计算；发帖时间未知时按存档时间。</p></div><p id="purgeCount" class="small" aria-live="polite"></p><div class="notice">删除本地 HTML 后不可撤销。抓取历史保留，不会自动重新下载。</div><p class="error" id="purgeError" aria-live="polite"></p><div class="row" style="justify-content:flex-end;margin-top:24px"><button id="cancelPurge">取消</button><button class="danger" id="doPurge" disabled>删除</button></div></div></dialog><dialog id="failuresDialog" aria-labelledby="failuresTitle"><div class="dialog-head row between"><h2 id="failuresTitle">失败帖子</h2><button id="closeFailures" class="quiet" aria-label="关闭失败列表">✕</button></div><div class="dialog-content"><div id="retryAllWrap"></div><div class="table-wrap"><table><thead><tr><th>标题</th><th>原因</th><th>操作</th></tr></thead><tbody id="failureRows"></tbody></table></div><p id="failureError" class="error" role="alert"></p></div></dialog><dialog id="favoritesDialog" class="favorites-dialog" aria-labelledby="favoritesTitle"><div class="dialog-head row between"><div><h2 id="favoritesTitle">收藏的图片</h2><div class="muted small">收藏图片独立保存，免于站点磁盘限额自动清理。</div></div><button id="closeFavorites" class="quiet" aria-label="关闭收藏列表">✕</button></div><div class="dialog-content"><div id="favoritesGrid" class="fav-grid"></div><p id="favoritesError" class="error" role="alert"></p><div class="row between pagination"><span class="muted small" id="favShown"></span><div class="row"><button id="favPrev" disabled>上一页</button><span class="small" id="favPageNum">1 / 1</span><button id="favNext" disabled>下一页</button></div></div></div></dialog><dialog id="favLightbox" class="fav-lightbox" aria-label="图片预览"><div class="dialog-head row between"><a id="favLightboxLink" target="_blank" style="color:#a7dcc6;font-size:13px">查看原帖存档</a><button id="closeLightbox" class="quiet" aria-label="关闭预览">✕</button></div><div class="fav-lightbox-body"><img id="favLightboxImg" alt=""></div></dialog><div id="toast" class="toast" role="status" hidden></div>
+<dialog id="confirm" class="confirm" aria-labelledby="confirmTitle"><div class="dialog-head"><h2 id="confirmTitle">移除网站？</h2></div><div class="dialog-content"><p id="removeText"></p><div class="notice">已存档的帖子和抓取历史会保留。移除后不再自动监控此网站。</div><div class="row" style="justify-content:flex-end;margin-top:24px"><button id="cancelRemove">取消</button><button class="danger" id="doRemove">移除网站</button></div></div></dialog><dialog id="purgeDialog" class="confirm" aria-labelledby="purgeTitle"><div class="dialog-head"><h2 id="purgeTitle">批量删除存档</h2></div><div class="dialog-content"><p id="purgeText"></p><div class="field"><label for="purgeDays">删除范围</label><select id="purgeDays"><option value="180">180 天以前的帖子</option><option value="90">90 天以前的帖子</option><option value="30">30 天以前的帖子</option><option value="0">全部帖子（0 天）</option></select><p class="help">按发帖时间计算；发帖时间未知时按存档时间。</p></div><p id="purgeCount" class="small" aria-live="polite"></p><div class="notice">删除本地 HTML 后不可撤销。抓取历史保留，不会自动重新下载。</div><p class="error" id="purgeError" aria-live="polite"></p><div class="row" style="justify-content:flex-end;margin-top:24px"><button id="cancelPurge">取消</button><button class="danger" id="doPurge" disabled>删除</button></div></div></dialog><dialog id="failuresDialog" aria-labelledby="failuresTitle"><div class="dialog-head row between"><h2 id="failuresTitle">失败帖子</h2><button id="closeFailures" class="quiet" aria-label="关闭失败列表">✕</button></div><div class="dialog-content"><div id="retryAllWrap"></div><div class="table-wrap"><table><thead><tr><th>标题</th><th>原因</th><th>操作</th></tr></thead><tbody id="failureRows"></tbody></table></div><p id="failureError" class="error" role="alert"></p></div></dialog><dialog id="favoritesDialog" class="favorites-dialog" aria-labelledby="favoritesTitle"><div class="dialog-head row between"><div><h2 id="favoritesTitle">收藏的图片</h2><div class="muted small">收藏图片独立保存，删除原帖或触发磁盘限额清理时均会保留。</div></div><button id="closeFavorites" class="quiet" aria-label="关闭收藏列表">✕</button></div><div class="dialog-content"><div id="favoritesGrid" class="fav-grid"></div><p id="favoritesError" class="error" role="alert"></p><div class="row between pagination"><span class="muted small" id="favShown"></span><div class="row"><button id="favPrev" disabled>上一页</button><span class="small" id="favPageNum">1 / 1</span><button id="favNext" disabled>下一页</button></div></div></div></dialog><dialog id="favLightbox" class="fav-lightbox" aria-label="图片预览"><div class="dialog-head row between"><a id="favLightboxLink" target="_blank" style="color:#a7dcc6;font-size:13px">查看原帖存档</a><button id="closeLightbox" class="quiet" aria-label="关闭预览">✕</button></div><div class="fav-lightbox-body"><img id="favLightboxImg" alt=""></div></dialog><div id="toast" class="toast" role="status" hidden></div>
 '''
 
 HUB_JS = r''''use strict';
@@ -3885,7 +3910,7 @@ HUB_JS = r''''use strict';
         wrap.append(img,rm);
         const meta=el('div',undefined,'fav-card-meta');
         if(item.post_url){const a=el('a',item.post_title||'未命名帖子','fav-card-title');a.href=item.post_url;a.title=item.post_title||'';meta.append(a);}
-        else{meta.append(el('span',item.post_title||'未命名帖子','fav-card-title'));}
+        else{const s=el('span',(item.post_title||'未命名帖子')+(item.post_exists===false?'（原帖已删除）':''),'fav-card-title muted');s.title=item.post_title||'';meta.append(s);}
         meta.append(el('span',[item.site_name,bytes(item.size)].filter(Boolean).join(' · '),'muted'));
         card.append(wrap,meta); $('favoritesGrid').append(card);
       }
@@ -4002,8 +4027,13 @@ def make_hub_server(config):
                     if page<1 or size not in {20,40,60,100}:raise ValueError()
                 except ValueError:return self.json({'error':'无效的分页参数'},400)
                 total,rows=hub.favorites.list_items(page,size)
-                items=[dict(r,image_url=prefix+'/api/favorites/'+str(r['id'])+'/image',
-                            post_url=(prefix+'/post/'+str(r['site_id'])+'-'+str(r['archive_id'])) if r['site_id'] and r['archive_id'] else '') for r in rows]
+                live_ids={row['id'] for row in hub.snapshot()['rows']}
+                items=[]
+                for r in rows:
+                    key=(str(r['site_id'])+'-'+str(r['archive_id'])) if r['site_id'] and r['archive_id'] else ''
+                    exists=bool(key and key in live_ids)
+                    items.append(dict(r,image_url=prefix+'/api/favorites/'+str(r['id'])+'/image',
+                                      post_exists=exists,post_url=(prefix+'/post/'+key) if exists else ''))
                 return self.json(dict(count=total,items=items))
             fav_img=re.fullmatch(r'/api/favorites/(\d+)/image',path)
             if fav_img:

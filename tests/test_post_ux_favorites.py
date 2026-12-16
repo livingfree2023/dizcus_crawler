@@ -139,11 +139,15 @@ class PostUXAndFavoritesHTTPTests(unittest.TestCase):
             self.assertIn(b'id="favCountBadge"', home)
             self.assertIn(b'id="favoritesDialog"', home)
 
-            # 2. Post page has streamlined top bar, collapsed details, two-click delete button, and hover star buttons.
+            # 2. Post page has streamlined top bar, collapsed details, collapsed post text, two-click delete button, and hover star buttons.
             post_url = f'/post/{site_id}-{row["id"]}'
             status, _, body = self.request(server, post_url)
             self.assertEqual(status, 200)
             self.assertIn(b'<details class="post-info">', body)
+            self.assertIn(b'class="post-body text-folded"', body)
+            self.assertIn(b'<details class="post-text-fold"><summary>', body)
+            self.assertIn(b'Body text.', body.split(b'<details class="post-text-fold">', 1)[1])
+            self.assertNotIn(b'Body text.', body.split(b'<details class="post-text-fold">', 1)[0])
             self.assertIn(b'id="quick-delete-btn"', body)
             self.assertNotIn(b'id="undo-delete-bar"', body)
             self.assertIn(b'id="fav-all-btn"', body)
@@ -253,13 +257,55 @@ class PostUXAndFavoritesHTTPTests(unittest.TestCase):
             self.assertEqual(self.request(server, f'/post/{site_id}-{new_row["id"]}')[0], 200)
 
             # Favorited image from the auto-deleted post is 100% preserved and readable!
+            server.hub.refresh_snapshot()
             fav_list = json.loads(self.request(server, '/api/favorites')[2])
             self.assertEqual(fav_list['count'], 1)
             self.assertEqual(fav_list['items'][0]['sha256'], GIF_SHA)
+            self.assertFalse(fav_list['items'][0]['post_exists'])
+            self.assertEqual(fav_list['items'][0]['post_url'], '')
             status, hdrs, raw_bytes = self.request(server, f'/api/favorites/{fav_id}/image')
             self.assertEqual(status, 200)
             self.assertEqual(hdrs['Content-Type'], 'image/gif')
             self.assertEqual(raw_bytes, GIF)
+
+    def test_manual_delete_and_batch_purge_keep_favorited_images_viewable(self):
+        with running_hub(self.config) as server:
+            self.setup(server)
+            site_id = self.add_site(server, 'Manual Delete Site', 'https://delete.example.org/')
+            cfg, row1, _ = self.seed_post(server, site_id, '301', 'Post To Delete', [GIF_URI])
+            _, row2, _ = self.seed_post(server, site_id, '302', 'Post To Purge', [PNG_URI])
+
+            # Favorite images from both posts.
+            s1, _, r1 = self.post_form(server, f'/s/{site_id}/api/post/{row1["id"]}/favorites/all', {'csrf': self.csrf})
+            s2, _, r2 = self.post_form(server, f'/s/{site_id}/api/post/{row2["id"]}/favorites/all', {'csrf': self.csrf})
+            self.assertEqual((s1, s2), (200, 200))
+            self.assertEqual(json.loads(r2)['count'], 2)
+
+            # 1. Manually delete row1 via post delete endpoint.
+            status, _, _ = self.post_form(server, f'/s/{site_id}/api/post/{row1["id"]}/delete', {'csrf': self.csrf, 'confirm': 'delete'})
+            self.assertEqual(status, 303)
+            self.assertFalse((cfg.output_dir / row1['filename']).exists())
+            self.assertEqual(self.request(server, f'/post/{site_id}-{row1["id"]}')[0], 410)
+
+            # 2. Batch purge row2 (days=0).
+            status, _, purge_res = self.post(server, '/api/sites/purge', {'id': site_id, 'days': 0})
+            self.assertEqual(status, 200, purge_res)
+            self.assertEqual(json.loads(purge_res)['deleted'], 1)
+            self.assertFalse((cfg.output_dir / row2['filename']).exists())
+
+            # Both favorited images remain in favorites list and return exact original bytes!
+            fav_list = json.loads(self.request(server, '/api/favorites')[2])
+            self.assertEqual(fav_list['count'], 2)
+            by_sha = {item['sha256']: item for item in fav_list['items']}
+            self.assertEqual(set(by_sha), {GIF_SHA, PNG_SHA})
+            for sha, expected_bytes, expected_mime in ((GIF_SHA, GIF, 'image/gif'), (PNG_SHA, PNG, 'image/png')):
+                item = by_sha[sha]
+                self.assertFalse(item['post_exists'])
+                self.assertEqual(item['post_url'], '')
+                img_status, img_hdrs, img_body = self.request(server, item['image_url'][len(self.prefix):])
+                self.assertEqual(img_status, 200)
+                self.assertEqual(img_hdrs['Content-Type'], expected_mime)
+                self.assertEqual(img_body, expected_bytes)
 
 
 del Base
