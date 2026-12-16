@@ -851,14 +851,17 @@ nav{display:flex;gap:24px;margin-top:24px;font-size:14px}footer{margin-top:36px;
 '''
 STYLE += '.post-body{min-width:0;overflow-wrap:anywhere}.post-body img{display:block;max-width:100%;height:auto;margin:20px auto}.post-actions~form button,.post-info-body form button{font:inherit;font-size:13px;padding:6px 12px;background:#39634d;color:#fff;border:0;border-radius:6px;cursor:pointer}.post-actions~form button:disabled,.post-info-body form button:disabled{opacity:.5}.post-actions{display:flex;gap:18px;flex-wrap:wrap;align-items:center;font-size:14px;margin-bottom:10px}.post-body table{max-width:100%;display:block;overflow-x:auto}.post-body.text-hidden :not(img):empty{display:none}.danger{color:#a73535}.danger-button{background:#a73535;color:#fff;padding:10px 16px;border:0;border-radius:6px;cursor:pointer}dialog{border:0;border-radius:12px;max-width:90vw;width:850px;max-height:80vh;overflow:auto;padding:24px;color:#26362c}dialog::backdrop{background:#0006}dialog form{margin:8px 0}dialog .archive-list td{white-space:normal}'
 STYLE += '''
-.post-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px;font-size:14px}
-.post-top-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.post-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;font-size:14px}
+.post-fab{position:fixed;right:20px;bottom:20px;z-index:15;display:flex;align-items:center;gap:8px;padding:8px;border-radius:12px;background:rgba(255,255,255,.92);backdrop-filter:blur(8px);border:1px solid var(--line);box-shadow:0 8px 28px rgba(0,0,0,.14)}
 .back-link{text-decoration:none;color:var(--muted)}.back-link:hover{color:#39634d}
-.fav-all-btn,.danger-link{font:inherit;font-size:13px;padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:#fff;cursor:pointer;color:var(--ink)}
+.fav-all-btn,.danger-link{font:inherit;font-size:13px;padding:7px 13px;border-radius:8px;border:1px solid var(--line);background:#fff;cursor:pointer;color:var(--ink);white-space:nowrap}
 .fav-all-btn:hover{background:#f4f7f5;border-color:#c6d5cc}.fav-all-btn.is-all{color:#9a6b00;border-color:#ead38a;background:#fffbf0}
 .danger-link{color:#a73535;border-color:#ebd4d4}.danger-link:hover{background:#fdf4f4}
 .danger-link.is-armed{background:#a73535;border-color:#a73535;color:#fff}.danger-link.is-armed:hover{background:#8f2b2b}
 .fav-all-btn:disabled,.danger-link:disabled{opacity:.5;cursor:default}
+.post-body{padding-bottom:76px}
+@media(max-width:650px){.post-fab{right:12px;bottom:12px;padding:6px;gap:6px}}
+@media print{.post-fab,.post-toast{display:none!important}}
 .post-info,.post-text-fold{margin:0 0 18px;border:1px solid var(--line);border-radius:8px;background:#fafbfa;font-size:13px}
 .post-info summary,.post-text-fold summary{padding:9px 14px;color:var(--muted);user-select:none;list-style:none;display:flex;align-items:center;gap:8px}
 .post-info summary::-webkit-details-marker,.post-text-fold summary::-webkit-details-marker{display:none}
@@ -877,7 +880,7 @@ STYLE += '''
 .img-fav-btn.is-fav{color:#f6c445;background:rgba(24,34,29,.84)}
 .img-fav-btn:hover{transform:scale(1.08)}
 @media(hover:none){.img-fav-btn{opacity:.88}}
-.post-toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#233e33;color:#fff;border-radius:10px;padding:12px 18px;font-size:14px;display:flex;align-items:center;gap:14px;box-shadow:0 8px 28px rgba(0,0,0,.22);z-index:20;max-width:calc(100vw - 32px)}
+.post-toast{position:fixed;bottom:78px;left:50%;transform:translateX(-50%);background:#233e33;color:#fff;border-radius:10px;padding:10px 18px;font-size:14px;display:flex;align-items:center;gap:14px;box-shadow:0 8px 28px rgba(0,0,0,.22);z-index:20;max-width:calc(100vw - 32px)}
 .post-toast[hidden]{display:none!important}
 '''
 CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
@@ -2705,13 +2708,12 @@ def render_post_controls(config,prefix,row,manifest,dead,csrf,state,info,*,hide_
     url = prefix+'/post/'+str(row['id'])
     api_post = prefix+'/api/post/'+str(row['id'])
     source = original_post_url(config,row,manifest)
-    top = ('<div class="post-top"><a class="back-link" href="'+prefix+'/">← 返回列表</a>'
-           '<div class="post-top-actions">'
+    top = '<div class="post-top"><a class="back-link" href="'+prefix+'/">← 返回列表</a></div><h1>'+html.escape(row['title'])+'</h1>'
+    fab = ('<div class="post-fab" role="toolbar" aria-label="帖子快捷操作">'
            '<button type="button" id="fav-all-btn" class="fav-all-btn" data-url="'+api_post+'/favorites/all"'
            ' data-toggle-url="'+api_post+'/favorites/toggle" data-csrf="'+csrf+'">☆ 收藏全部</button>'
            '<button type="button" id="quick-delete-btn" class="danger-link" data-delete-url="'+api_post+'/delete"'
-           ' data-back-url="'+prefix+'/" data-csrf="'+csrf+'" data-fallback="'+url+'/delete">删除</button>'
-           '</div></div><h1>'+html.escape(row['title'])+'</h1>')
+           ' data-back-url="'+prefix+'/" data-csrf="'+csrf+'" data-fallback="'+url+'/delete">删除</button></div>')
     details = ('<div class="post-actions"><a rel="noreferrer" target="_blank" href="'+html.escape(source,quote=True)+'">原帖</a>'
                '<a href="'+url+'?download=1">下载单文件存档</a><a class="danger" href="'+url+'/delete">删除本地存档</a></div>'+post_usage(info))
     def retry_form(route,label):
@@ -2741,7 +2743,7 @@ def render_post_controls(config,prefix,row,manifest,dead,csrf,state,info,*,hide_
     if hide_text:
         details += '<p class="muted" id="text-hidden-note">正文文字已隐藏，仅显示图片。可在首页「设置 → 阅读」中切换。</p>'
     toast = '<div id="post-toast" class="post-toast" role="status" hidden></div>'
-    return top+'<details class="post-info"><summary>帖子信息与工具'+summary_badge+'</summary><div class="post-info-body">'+details+'</div></details>'+toast
+    return top+'<details class="post-info"><summary>帖子信息与工具'+summary_badge+'</summary><div class="post-info-body">'+details+'</div></details>'+fab+toast
 
 
 def make_web_server(config: Config, *, handler_only=False, session_csrf=None, shared_disks=None, shared_manual=None, hide_text=False, shared_favorites=None, site_id=0, site_name=''):

@@ -148,6 +148,7 @@ class PostUXAndFavoritesHTTPTests(unittest.TestCase):
             self.assertIn(b'<details class="post-text-fold"><summary>', body)
             self.assertIn(b'Body text.', body.split(b'<details class="post-text-fold">', 1)[1])
             self.assertNotIn(b'Body text.', body.split(b'<details class="post-text-fold">', 1)[0])
+            self.assertIn(b'class="post-fab"', body)
             self.assertIn(b'id="quick-delete-btn"', body)
             self.assertNotIn(b'id="undo-delete-bar"', body)
             self.assertIn(b'id="fav-all-btn"', body)
