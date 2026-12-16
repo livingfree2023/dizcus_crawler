@@ -852,7 +852,7 @@ nav{display:flex;gap:24px;margin-top:24px;font-size:14px}footer{margin-top:36px;
 STYLE += '.post-body{min-width:0;overflow-wrap:anywhere}.post-body img{display:block;max-width:100%;height:auto;margin:20px auto}.post-actions~form button,.post-info-body form button{font:inherit;font-size:13px;padding:6px 12px;background:#39634d;color:#fff;border:0;border-radius:6px;cursor:pointer}.post-actions~form button:disabled,.post-info-body form button:disabled{opacity:.5}.post-actions{display:flex;gap:18px;flex-wrap:wrap;align-items:center;font-size:14px;margin-bottom:10px}.post-body table{max-width:100%;display:block;overflow-x:auto}.post-body.text-hidden :not(img):empty{display:none}.danger{color:#a73535}.danger-button{background:#a73535;color:#fff;padding:10px 16px;border:0;border-radius:6px;cursor:pointer}dialog{border:0;border-radius:12px;max-width:90vw;width:850px;max-height:80vh;overflow:auto;padding:24px;color:#26362c}dialog::backdrop{background:#0006}dialog form{margin:8px 0}dialog .archive-list td{white-space:normal}'
 STYLE += '''
 .post-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;font-size:14px}
-.post-fab{position:fixed;right:20px;bottom:20px;z-index:15;display:flex;align-items:center;gap:8px;padding:8px;border-radius:12px;background:rgba(255,255,255,.92);backdrop-filter:blur(8px);border:1px solid var(--line);box-shadow:0 8px 28px rgba(0,0,0,.14)}
+.post-fab{position:fixed;right:20px;bottom:20px;z-index:15;display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:8px;border-radius:12px;background:rgba(255,255,255,.92);backdrop-filter:blur(8px);border:1px solid var(--line);box-shadow:0 8px 28px rgba(0,0,0,.14)}
 .back-link{text-decoration:none;color:var(--muted)}.back-link:hover{color:#39634d}
 .fav-all-btn,.danger-link{font:inherit;font-size:13px;padding:7px 13px;border-radius:8px;border:1px solid var(--line);background:#fff;cursor:pointer;color:var(--ink);white-space:nowrap}
 .fav-all-btn:hover{background:#f4f7f5;border-color:#c6d5cc}.fav-all-btn.is-all{color:#9a6b00;border-color:#ead38a;background:#fffbf0}
@@ -2711,7 +2711,7 @@ def render_post_controls(config,prefix,row,manifest,dead,csrf,state,info,*,hide_
     top = '<div class="post-top"><a class="back-link" href="'+prefix+'/">← 返回列表</a></div><h1>'+html.escape(row['title'])+'</h1>'
     fab = ('<div class="post-fab" role="toolbar" aria-label="帖子快捷操作">'
            '<button type="button" id="fav-all-btn" class="fav-all-btn" data-url="'+api_post+'/favorites/all"'
-           ' data-toggle-url="'+api_post+'/favorites/toggle" data-csrf="'+csrf+'">☆ 收藏全部</button>'
+           ' data-toggle-url="'+api_post+'/favorites/toggle" data-csrf="'+csrf+'">收藏全部</button>'
            '<button type="button" id="quick-delete-btn" class="danger-link" data-delete-url="'+api_post+'/delete"'
            ' data-back-url="'+prefix+'/" data-csrf="'+csrf+'" data-fallback="'+url+'/delete">删除</button></div>')
     details = ('<div class="post-actions"><a rel="noreferrer" target="_blank" href="'+html.escape(source,quote=True)+'">原帖</a>'
@@ -3062,7 +3062,7 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
                     "delBtn.addEventListener('blur',()=>{if(armed)disarm();});"
                     "}"
                     "const favAll=document.getElementById('fav-all-btn'),body=document.querySelector('.post-body');"
-                    "function syncFavAll(){if(!favAll)return;const btns=Array.from(document.querySelectorAll('.img-fav-btn'));if(!btns.length){favAll.hidden=true;return;}favAll.hidden=false;const all=btns.every(b=>b.classList.contains('is-fav'));favAll.classList.toggle('is-all',all);favAll.textContent=all?('★ 已收藏全部 ('+btns.length+')'):('☆ 收藏全部 ('+btns.length+')');}"
+                    "function syncFavAll(){if(!favAll)return;const btns=Array.from(document.querySelectorAll('.img-fav-btn'));if(!btns.length){favAll.hidden=true;return;}favAll.hidden=false;const all=btns.every(b=>b.classList.contains('is-fav'));favAll.classList.toggle('is-all',all);favAll.textContent='收藏全部';}"
                     "function markHash(hash,on){document.querySelectorAll('.img-fav-btn').forEach(b=>{if(b.dataset.imgHash===hash){b.classList.toggle('is-fav',on);b.textContent=on?'★':'☆';b.setAttribute('aria-pressed',on?'true':'false');const l=on?'取消收藏':'收藏图片';b.setAttribute('aria-label',l);b.title=l;}});syncFavAll();}"
                     "if(favAll&&body){"
                     "syncFavAll();"
