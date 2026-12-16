@@ -66,6 +66,14 @@ class FavoriteUnitTests(unittest.TestCase):
         self.assertIn('class="img-fav-btn is-fav" data-img-idx="0"', rendered)
         self.assertIn('class="img-fav-btn" data-img-idx="1"', rendered)
 
+    def test_author_from_html_supports_meta_and_legacy_archives(self):
+        modern = a.shell('Modern', '<article><div class="meta">OldName · 2026-12-01</div></article>', author='Alice_New')
+        self.assertEqual(a.author_from_html(modern), 'Alice_New')
+        legacy = a.shell('Legacy', '<article><div class="meta">发短消息 · Bob_Legacy · 发表于 2026-11-03 10:00</div></article>')
+        self.assertEqual(a.author_from_html(legacy), 'Bob_Legacy')
+        no_author = a.shell('DateOnly', '<article><div class="meta">发表于 2026-11-03 10:00</div></article>')
+        self.assertEqual(a.author_from_html(no_author), '')
+
     def test_favorite_store_dedup_persist_and_remove(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -132,9 +140,10 @@ class PostUXAndFavoritesHTTPTests(unittest.TestCase):
             site_id = self.add_site(server, 'Photo Forum', 'https://photo.example.org/')
             _, row, _ = self.seed_post(server, site_id, '101', 'Neutral Gallery Post', [GIF_URI, PNG_URI])
 
-            # 1. Homepage has favorites entry & gallery dialog.
-            status, _, home = self.request(server, '/')
+            # 1. Homepage has favorites entry & gallery dialog, and CSP allows same-origin favorite images.
+            status, home_hdrs, home = self.request(server, '/')
             self.assertEqual(status, 200)
+            self.assertIn("img-src 'self' data:", home_hdrs.get('Content-Security-Policy', ''))
             self.assertIn(b'id="openFavorites"', home)
             self.assertIn(b'id="favCountBadge"', home)
             self.assertIn(b'id="favoritesDialog"', home)
@@ -307,6 +316,45 @@ class PostUXAndFavoritesHTTPTests(unittest.TestCase):
                 self.assertEqual(img_status, 200)
                 self.assertEqual(img_hdrs['Content-Type'], expected_mime)
                 self.assertEqual(img_body, expected_bytes)
+
+    def test_author_field_display_and_search_for_new_and_legacy_posts(self):
+        with running_hub(self.config) as server:
+            self.setup(server)
+            site_id = self.add_site(server, 'Author Site', 'https://author.example.org/')
+            site = server.hub.site(site_id)
+            cfg = server.hub.site_config(site)
+
+            # Seed one modern post (with meta discuz-author) and one legacy post (only div.meta).
+            modern_html = a.shell('Alpha Sunset', '<article><h1>Alpha Sunset</h1><div class="meta">Alice · 2026-12-01</div><p><img src="' + GIF_URI + '"></p></article>', published_at='2026-12-01 10:00:00', author='Alice')
+            legacy_html = a.shell('Beta Mountain', '<article><h1>Beta Mountain</h1><div class="meta">发短消息 · BobWriter · 发表于 2026-12-02 12:00</div><p><img src="' + PNG_URI + '"></p></article>', published_at='2026-12-02 12:00:00')
+            store = a.Store(cfg)
+            try:
+                store.save('401', 'Alpha Sunset', modern_html)
+                store.save('402', 'Beta Mountain', legacy_html)
+                r1 = dict(store.known('401'))
+            finally:
+                store.close()
+            server.hub.refresh_snapshot()
+
+            # Homepage has author column and updated search placeholder.
+            home = self.request(server, '/')[2]
+            self.assertIn('<th>作者</th>'.encode('utf-8'), home)
+            self.assertIn('搜索标题或作者'.encode('utf-8'), home)
+
+            # /api/archives returns author field and supports searching by author via q or author param.
+            all_rows = json.loads(self.request(server, '/api/archives')[2])['rows']
+            by_title = {r['title']: r['author'] for r in all_rows}
+            self.assertEqual(by_title, {'Alpha Sunset': 'Alice', 'Beta Mountain': 'BobWriter'})
+
+            by_q = json.loads(self.request(server, '/api/archives?q=bobwriter')[2])['rows']
+            self.assertEqual([r['title'] for r in by_q], ['Beta Mountain'])
+
+            by_author = json.loads(self.request(server, '/api/archives?author=alice')[2])['rows']
+            self.assertEqual([r['title'] for r in by_author], ['Alpha Sunset'])
+
+            # Post page shows original author inside collapsed info panel.
+            post_body = self.request(server, f'/post/{site_id}-{r1["id"]}')[2]
+            self.assertIn('原帖作者：Alice'.encode('utf-8'), post_body)
 
 
 del Base

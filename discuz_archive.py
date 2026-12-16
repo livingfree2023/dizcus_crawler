@@ -929,12 +929,54 @@ def publication_from_html(data):
     return parser.value
 
 
-def shell(title: str, content: str, *, web=False, base_path='', published_at=None):
+def author_from_html(data):
+    class Parser(HTMLParser):
+        meta_author = None
+        in_meta = False
+        meta_parts = None
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == 'meta' and attrs.get('name') == 'discuz-author':
+                value = (attrs.get('content') or '').strip()
+                if value:
+                    self.meta_author = value
+            elif tag == 'div' and self.meta_parts is None and 'meta' in (attrs.get('class') or '').split():
+                self.in_meta = True
+                self.meta_parts = []
+
+        def handle_endtag(self, tag):
+            if tag == 'div' and self.in_meta:
+                self.in_meta = False
+
+        def handle_data(self, text):
+            if self.in_meta and self.meta_parts is not None:
+                self.meta_parts.append(text)
+
+    parser = Parser()
+    parser.feed(data[:65536].decode('utf-8', errors='ignore'))
+    if parser.meta_author:
+        return parser.meta_author[:120]
+    if parser.meta_parts:
+        raw = ''.join(parser.meta_parts).replace('发短消息', '').strip()
+        for part in raw.split('·'):
+            cand = part.strip()
+            if not cand:
+                continue
+            if cand.startswith('发表于') or re.fullmatch(r'\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:[\sT]+\d{1,2}:\d{2}(?::\d{2})?)?', cand):
+                return ''
+            return cand[:120]
+    return ''
+
+
+def shell(title: str, content: str, *, web=False, base_path='', published_at=None, author=None):
     extras = (f'<link rel="manifest" href="{base_path}/manifest.webmanifest"><link rel="icon" href="{base_path}/icon.svg">'
               f'<meta name="theme-color" content="#39634d"><script src="{base_path}/app.js" defer></script>') if web else ''
     if published_at:
         extras += '<meta name="discuz-published-at" content="' + html.escape(published_at, quote=True) + '">'
-    policy = (CSP.replace("form-action 'none'", "form-action 'self'") if web else CSP) + ("; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; frame-src 'none'; img-src-elem 'self' data:" if web else '')
+    if author:
+        extras += '<meta name="discuz-author" content="' + html.escape(str(author).strip()[:120], quote=True) + '">'
+    policy = (CSP.replace("img-src data:", "img-src 'self' data:").replace("form-action 'none'", "form-action 'self'") if web else CSP) + ("; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; frame-src 'none'" if web else '')
     return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<meta http-equiv="Content-Security-Policy" content="' + html.escape(policy, quote=True) + '">'
@@ -1020,7 +1062,7 @@ def extract_post(root: Node, client: Client, page: str):
              html.escape(page, quote=True) + '">原帖</a> · 内容版权归原作者所有。'
              '此文件保存首次接受归档时可获取的内容。作者：***。</p></details></footer>')
     result = shell(title, '<article><h1>' + html.escape(title) + '</h1><div class="meta">' +
-                   metadata + '</div>' + content + '</article>' + about, published_at=absolute)
+                   metadata + '</div>' + content + '</article>' + about, published_at=absolute, author=author)
     result = with_image_manifest(result, dict(referer=page, total=len(cleaner.images)+len(cleaner.failures),
                                               failures=list(cleaner.failures.values())))
     if len(result) > client.config.max_post_bytes:
@@ -2704,7 +2746,7 @@ def post_usage(info):
     return '<p class="muted" id="post-usage">此帖磁盘占用：'+format_bytes(allocated)+' · 文件大小：'+format_bytes(size)+'</p>'
 
 
-def render_post_controls(config,prefix,row,manifest,dead,csrf,state,info,*,hide_text=False):
+def render_post_controls(config,prefix,row,manifest,dead,csrf,state,info,*,hide_text=False,author=''):
     url = prefix+'/post/'+str(row['id'])
     api_post = prefix+'/api/post/'+str(row['id'])
     source = original_post_url(config,row,manifest)
@@ -2715,7 +2757,8 @@ def render_post_controls(config,prefix,row,manifest,dead,csrf,state,info,*,hide_
            '<button type="button" id="quick-delete-btn" class="danger-link" data-delete-url="'+api_post+'/delete"'
            ' data-back-url="'+prefix+'/" data-csrf="'+csrf+'" data-fallback="'+url+'/delete">删除</button></div>')
     details = ('<div class="post-actions"><a rel="noreferrer" target="_blank" href="'+html.escape(source,quote=True)+'">原帖</a>'
-               '<a href="'+url+'?download=1">下载单文件存档</a><a class="danger" href="'+url+'/delete">删除本地存档</a></div>'+post_usage(info))
+               '<a href="'+url+'?download=1">下载单文件存档</a><a class="danger" href="'+url+'/delete">删除本地存档</a></div>'
+               +('<p class="muted" id="post-author">原帖作者：'+html.escape(author)+'</p>' if author else '')+post_usage(info))
     def retry_form(route,label):
         return ('<form method="post" action="'+api_post+route+'">'
                 '<input type="hidden" name="csrf" value="'+csrf+'">'
@@ -2779,7 +2822,7 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
         def send_headers(self,status=200,mime='text/html; charset=utf-8',length=None,extra=None):
             headers = {'Content-Type':mime,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
                        'Referrer-Policy':'same-origin','X-Frame-Options':'DENY',
-                       'Content-Security-Policy':CSP.replace("style-src 'unsafe-inline'", "style-src 'self' 'unsafe-inline'").replace("form-action 'none'", "form-action 'self'")+"; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; frame-src 'none'; img-src-elem 'self' data:"}
+                       'Content-Security-Policy':CSP.replace("img-src data:", "img-src 'self' data:").replace("style-src 'unsafe-inline'", "style-src 'self' 'unsafe-inline'").replace("form-action 'none'", "form-action 'self'")+"; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'; frame-src 'none'"}
             if length is not None:
                 headers['Content-Length'] = str(length)
             headers.update(extra or {})
@@ -3187,8 +3230,11 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
                     with src:
                         options = parse_qs(parts.query)
                         if options.get('download') != ['1'] and options.get('raw') != ['1']:
+                            head_sample = src.read(16384)
+                            src.seek(0)
+                            author = author_from_html(head_sample)
                             state = crawl_status(config)
-                            content = render_post_controls(config,prefix,row,manifest,dead,csrf_token,state,os.fstat(src.fileno()),hide_text=hide_text)
+                            content = render_post_controls(config,prefix,row,manifest,dead,csrf_token,state,os.fstat(src.fileno()),hide_text=hide_text,author=author)
                             return self.send_inline(src,row['title'],content,archive_id)
                         disposition = 'attachment' if options.get('download') == ['1'] else 'inline'
                         first = src.read(65536) if disposition == 'inline' else b''
@@ -3345,6 +3391,7 @@ class Hub:
               CREATE TABLE IF NOT EXISTS login_limits(key TEXT PRIMARY KEY,attempts INTEGER NOT NULL,until REAL NOT NULL);
               CREATE TABLE IF NOT EXISTS run_queue(site_id INTEGER PRIMARY KEY,kind TEXT NOT NULL,items TEXT,queued_at REAL NOT NULL);
               CREATE TABLE IF NOT EXISTS sites(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,url TEXT NOT NULL,cookie TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL,removed INTEGER NOT NULL DEFAULT 0,plan TEXT NOT NULL,interval_minutes INTEGER NOT NULL,daily_time TEXT NOT NULL,min_images INTEGER NOT NULL,next_run REAL NOT NULL,last_run TEXT,revision INTEGER NOT NULL DEFAULT 1);
+              CREATE TABLE IF NOT EXISTS archive_authors(site_id INTEGER NOT NULL,archive_id INTEGER NOT NULL,author TEXT NOT NULL,PRIMARY KEY(site_id,archive_id));
               INSERT OR IGNORE INTO hub_meta VALUES('version','1');
             ''')
             db.execute('BEGIN IMMEDIATE')
@@ -3718,6 +3765,9 @@ class Hub:
         started=time.monotonic()
         result=dict(version=VERSION,archives=0,rejected=0,pending=0,unavailable=0,deleted=0,pending_deletions=0,failures=0,sites=len(self.sites()),running=0,rows=[],failure_items=[],updated_at=datetime.now(timezone.utc).isoformat(),errors=0)
         result['site_storage'] = {}
+        with self.db() as hdb:
+            author_cache = {(r['site_id'], r['archive_id']): r['author'] for r in hdb.execute('SELECT site_id,archive_id,author FROM archive_authors')}
+        new_authors = []
         for s in self.sites(include_removed=True):
             c=self.site_config(s)
             storage = dict(disk_limit_bytes=c.disk_limit_bytes, archive_disk_bytes=0, errors=0)
@@ -3732,7 +3782,19 @@ class Hub:
                     result['pending_deletions']+=db.execute('SELECT count(*) FROM deleted_archives WHERE pending=1').fetchone()[0]
                     for r in db.execute('SELECT a.*,d.published_at FROM archives a LEFT JOIN archive_dates d ON a.forum_key=d.forum_key AND a.tid=d.tid WHERE NOT EXISTS(SELECT 1 FROM deleted_archives x WHERE x.archive_id=a.id)'):
                         r=effective_archive(db,r)
-                        result['rows'].append(dict(id=str(s['id'])+'-'+str(r['id']),title=r['title'],site=s['name'],site_id=s['id'],published_at=r.get('published_at'),archived_at=r['archived_at'],size=format_bytes(r['size'])))
+                        akey=(s['id'],r['id'])
+                        if akey in author_cache:
+                            author=author_cache[akey]
+                        else:
+                            author=''
+                            try:
+                                with open_archive_file(c,r) as src:
+                                    author=author_from_html(src.read(16384))
+                            except (ArchiveError,OSError):
+                                pass
+                            author_cache[akey]=author
+                            new_authors.append((s['id'],r['id'],author))
+                        result['rows'].append(dict(id=str(s['id'])+'-'+str(r['id']),title=r['title'],author=author,site=s['name'],site_id=s['id'],published_at=r.get('published_at'),archived_at=r['archived_at'],size=format_bytes(r['size'])))
                     for item in failure_items(db,c):
                         item=dict(item,site_id=s['id'],site=s['name'])
                         route='/api/failures/post/'+str(item['id'])+'/retry' if item['kind']=='post' else '/api/post/'+str(item['id'])+'/retry-images'
@@ -3741,6 +3803,12 @@ class Hub:
             except (sqlite3.Error,OSError,ArchiveError):
                 storage.update(archive_disk_bytes=None, errors=1)
                 result['errors']+=1;LOG.warning('site_snapshot_failed site_id=%d',s['id'])
+        if new_authors:
+            try:
+                with self.db() as hdb:
+                    hdb.executemany('INSERT OR REPLACE INTO archive_authors(site_id,archive_id,author) VALUES(?,?,?)', new_authors)
+            except sqlite3.Error:
+                pass
         result['archives']=len(result['rows']);result['failures']=len(result['failure_items'])
         with self.snapshot_lock:
             self.snapshot_value=result
@@ -3815,7 +3883,7 @@ button:disabled{cursor:default;opacity:.5}a.post-title:hover{text-decoration:und
 HUB_BODY = r'''
 <section id="setup" class="auth"><div class="auth-box"><div class="brand"><span class="mark">▤</span>存档</div><div class="auth-card"><span class="tag">首次使用</span><h1 style="margin-top:15px">创建你的管理员账户</h1><p class="muted">设置登录凭据，开始管理你的论坛存档。</p><form id="setupForm"><div class="field"><label for="setupToken">Setup Token</label><input id="setupToken" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="粘贴服务器上的一次性令牌" required><p class="help">从服务器的 setup-token.txt 文件获取。</p></div><div class="field"><label for="setupUser">用户名</label><input id="setupUser" autocomplete="username" placeholder="设置用户名" minlength="3" maxlength="40" required></div><div class="field"><label for="setupPass">密码</label><input id="setupPass" type="password" autocomplete="new-password" minlength="12" placeholder="至少 12 个字符" required></div><div class="field"><label for="setupConfirm">确认密码</label><input id="setupConfirm" type="password" autocomplete="new-password" required placeholder="再次输入密码"></div><div id="setupError" class="error" aria-live="polite"></div><button class="primary full">创建账户并进入</button></form><p class="help" style="margin-top:16px">管理员创建完成后，此初始化入口将关闭。</p></div><p class="auth-foot">令牌仅用于首次初始化，创建账户后自动失效。</p></div></section>
 <section id="login" class="auth" hidden><div class="auth-box"><div class="brand"><span class="mark">▤</span>存档</div><div class="auth-card"><h1>欢迎回来</h1><p class="muted">登录以查看存档和管理网站。</p><form id="loginForm"><div class="field"><label for="loginUser">用户名</label><input id="loginUser" autocomplete="username" required placeholder="你的用户名"></div><div class="field"><label for="loginPass">密码</label><input id="loginPass" type="password" autocomplete="current-password" required placeholder="输入密码"></div><div id="loginError" class="error" aria-live="polite"></div><button class="primary full">登录</button></form></div></div></section>
-<main id="home" hidden><div class="shell"><header class="top row between"><div class="row"><div class="brand"><span class="mark">▤</span>存档</div></div><div class="row"><button id="openFavorites">★ 收藏图片 <span id="favCountBadge" class="tag">0</span></button><button id="openSettings">⚙ 设置</button><button class="quiet" id="logout">退出</button></div></header><section class="intro row between"><div><h1>你的存档</h1><p class="muted" style="margin:0">值得保存的内容，留在自己的空间里。</p></div><button class="primary" id="crawlAll">抓取全部</button></section><p id="runStatus" class="muted small" role="status"></p><p id="pageError" class="error" role="alert"></p><section class="stats"><div class="stat"><div class="muted small">已存档帖子</div><div class="number" id="archiveCount">—</div></div><div class="stat"><div class="muted small">磁盘占用</div><div class="number" id="diskCount">—</div></div><div class="stat"><div class="muted small">监控网站</div><div class="number" id="siteCount">—</div></div><div class="stat"><div class="muted small">待处理失败</div><button class="quiet number" style="padding:0;color:#a6782b" id="failed">— <span style="font-size:12px;font-weight:400">查看 →</span></button></div></section><div class="row between toolbar"><div class="row"><select id="filter" aria-label="筛选网站"><option value="">全部网站</option></select><input id="search" type="search" placeholder="搜索帖子标题" aria-label="搜索帖子标题"></div><div class="row"><span class="muted small">每页</span><select id="pageSize" aria-label="每页数量" style="min-width:70px"><option>20</option><option>50</option><option>100</option></select></div></div><div class="table-wrap"><table><thead><tr><th>帖子标题</th><th>来源网站</th><th><button class="quiet" id="sort" style="font-size:12px;padding:0">发帖时间 ↓</button></th><th>文件大小</th></tr></thead><tbody id="posts"></tbody></table></div><div class="row between pagination"><span class="muted small" id="shown"></span><div class="row"><button id="previousPage" disabled>上一页</button><span class="small" id="pageNumber">1 / 1</span><button id="nextPage" disabled>下一页</button></div></div><footer class="footer row between"><span>存档</span><button class="quiet small" id="openAbout">关于</button></footer></div></main>
+<main id="home" hidden><div class="shell"><header class="top row between"><div class="row"><div class="brand"><span class="mark">▤</span>存档</div></div><div class="row"><button id="openFavorites">★ 收藏图片 <span id="favCountBadge" class="tag">0</span></button><button id="openSettings">⚙ 设置</button><button class="quiet" id="logout">退出</button></div></header><section class="intro row between"><div><h1>你的存档</h1><p class="muted" style="margin:0">值得保存的内容，留在自己的空间里。</p></div><button class="primary" id="crawlAll">抓取全部</button></section><p id="runStatus" class="muted small" role="status"></p><p id="pageError" class="error" role="alert"></p><section class="stats"><div class="stat"><div class="muted small">已存档帖子</div><div class="number" id="archiveCount">—</div></div><div class="stat"><div class="muted small">磁盘占用</div><div class="number" id="diskCount">—</div></div><div class="stat"><div class="muted small">监控网站</div><div class="number" id="siteCount">—</div></div><div class="stat"><div class="muted small">待处理失败</div><button class="quiet number" style="padding:0;color:#a6782b" id="failed">— <span style="font-size:12px;font-weight:400">查看 →</span></button></div></section><div class="row between toolbar"><div class="row"><select id="filter" aria-label="筛选网站"><option value="">全部网站</option></select><input id="search" type="search" placeholder="搜索标题或作者" aria-label="搜索标题或作者"></div><div class="row"><span class="muted small">每页</span><select id="pageSize" aria-label="每页数量" style="min-width:70px"><option>20</option><option>50</option><option>100</option></select></div></div><div class="table-wrap"><table><thead><tr><th>帖子标题</th><th>作者</th><th>来源网站</th><th><button class="quiet" id="sort" style="font-size:12px;padding:0">发帖时间 ↓</button></th><th>文件大小</th></tr></thead><tbody id="posts"></tbody></table></div><div class="row between pagination"><span class="muted small" id="shown"></span><div class="row"><button id="previousPage" disabled>上一页</button><span class="small" id="pageNumber">1 / 1</span><button id="nextPage" disabled>下一页</button></div></div><footer class="footer row between"><span>存档</span><button class="quiet small" id="openAbout">关于</button></footer></div></main>
 
 <dialog id="settings" aria-labelledby="settingsTitle"><div class="dialog-head row between"><h2 id="settingsTitle">设置</h2><button class="quiet" id="closeSettings" aria-label="关闭设置">✕</button></div><nav class="tabs" aria-label="设置分类"><button data-tab="sites" class="active">网站管理</button><button data-tab="reading">阅读</button><button data-tab="account">账户</button><button data-tab="about">关于</button></nav><div class="dialog-content"><section id="sitesTab"><div id="siteList"><div class="row between"><div><h3>监控网站</h3><div class="muted small">独立的登录凭据与抓取计划。</div></div><button class="primary" id="addSite">＋ 添加网站</button></div><div id="sites"></div><p class="help" style="margin-top:18px">暂停或移除监控会保留存档。启用磁盘上限后，超额时会清理旧存档。</p></div><form id="siteForm" hidden><div class="row" style="margin-bottom:20px"><button type="button" class="quiet" id="backSites">← 返回</button><h3 id="editorTitle">添加网站</h3></div><div class="form-grid"><div class="field"><label for="siteName">网站名称</label><input id="siteName" required maxlength="60" placeholder="例如：摄影论坛"></div><div class="field"><label for="siteUrl">论坛 URL</label><input id="siteUrl" type="url" required placeholder="https://forum.example.com/"><p class="help">支持论坛首页或指定板块，只抓取精华帖。</p></div><div class="field wide"><label for="siteCookie">Cookie <span class="muted small">（可选）</span></label><div class="cookie-row"><input id="siteCookie" type="password" autocomplete="off" placeholder="无需登录可留空"><button type="button" id="showCookie" aria-label="显示Cookie">显示</button></div><p id="cookieHelp" class="help">仅用于此网站的请求；保存后不会回显。</p></div><div class="field"><label for="plan">抓取计划</label><select id="plan"><option value="interval">固定间隔</option><option value="daily">每天定时</option></select></div><div id="intervalFields" class="field"><label for="interval">每隔</label><div class="row"><input id="interval" type="number" value="6" min="1" max="525600" required><select id="unit" aria-label="间隔单位"><option value="hour">小时</option><option value="minute">分钟</option></select></div></div><div id="dailyFields" class="field" hidden><label for="dailyTime">每天开始时间</label><input id="dailyTime" type="time" value="03:00"><p class="help">时区：<span id="siteTimezone">服务器本地时区</span>。</p></div><div class="field"><label for="threshold">至少成功下载图片</label><div class="row"><input id="threshold" type="number" min="0" max="10000" value="5" required><span class="muted">张</span></div><p class="help">低于阈值永久跳过；不影响已有存档。</p></div><div class="field"><label for="siteDiskLimit">存档磁盘上限（GiB）</label><input id="siteDiskLimit" type="number" min="0" max="1048576" step="any" value="0" required><p class="help">0 表示不限额。超过上限时自动清理最旧的本地存档，保留抓取历史。</p></div><div class="field"><label>运行状态</label><label class="switch-label"><input id="enabled" type="checkbox" checked>启用此网站的自动抓取</label></div></div><div class="notice" id="urlNotice" hidden>仅在同一论坛换域名时修改 URL。若切换到另一个论坛，请添加新网站，避免混用抓取历史。</div><p class="error" id="siteError" aria-live="polite"></p><div class="editor-actions row between"><button type="button" id="cancelEdit">取消</button><button class="primary">保存网站</button></div></form></section><section id="readingTab" hidden><h3>阅读</h3><p class="muted small">对所有网站的帖子生效，只改变阅读页面的显示，不修改存档文件或下载内容。</p><div class="field"><label class="switch-label"><input id="hidePostText" type="checkbox">隐藏帖子正文文字，只显示图片</label><p class="help">修改后立即保存。</p></div><p class="error" id="readingError" aria-live="polite"></p></section><section id="accountTab" hidden><h3>管理员账户</h3><p class="muted small">修改密码后，其他设备上的登录将失效。</p><form id="accountForm" style="max-width:430px"><div class="field"><label for="accountName">用户名</label><input id="accountName" required minlength="3" autocomplete="username"></div><div class="field"><label for="currentPass">当前密码</label><input id="currentPass" type="password" required autocomplete="current-password"></div><div class="field"><label for="newPass">新密码</label><input id="newPass" type="password" minlength="12" required autocomplete="new-password" placeholder="至少 12 个字符"></div><div class="field"><label for="newConfirm">确认新密码</label><input id="newConfirm" type="password" required autocomplete="new-password"></div><p class="error" id="accountError" aria-live="polite"></p><button class="primary">更新账户</button></form></section><section id="aboutTab" hidden><h3>关于存档</h3><p style="margin-top:14px">保存 Discuz 论坛精华帖的主帖与图片，支持 GIF、离线阅读和增量补图。</p><p class="muted">内容来自你添加的论坛，版权归原作者及权利人所有。请在授权范围内保存和使用。</p><p class="muted small">常规抓取只保存首次快照，后续修改不会覆盖；手动补图只处理缺失图片。暂停或移除监控不会删除已有存档。阅读页面只使用本地文件。</p><p class="muted small">单脚本、Python 标准库；诊断信息可通过已登录的只读接口查看。</p><p class="small">作者：<a href="mailto:livingfree2023@outlook.com">livingfree2023@outlook.com</a></p></section></div></dialog>
 <dialog id="confirm" class="confirm" aria-labelledby="confirmTitle"><div class="dialog-head"><h2 id="confirmTitle">移除网站？</h2></div><div class="dialog-content"><p id="removeText"></p><div class="notice">已存档的帖子和抓取历史会保留。移除后不再自动监控此网站。</div><div class="row" style="justify-content:flex-end;margin-top:24px"><button id="cancelRemove">取消</button><button class="danger" id="doRemove">移除网站</button></div></div></dialog><dialog id="purgeDialog" class="confirm" aria-labelledby="purgeTitle"><div class="dialog-head"><h2 id="purgeTitle">批量删除存档</h2></div><div class="dialog-content"><p id="purgeText"></p><div class="field"><label for="purgeDays">删除范围</label><select id="purgeDays"><option value="180">180 天以前的帖子</option><option value="90">90 天以前的帖子</option><option value="30">30 天以前的帖子</option><option value="0">全部帖子（0 天）</option></select><p class="help">按发帖时间计算；发帖时间未知时按存档时间。</p></div><p id="purgeCount" class="small" aria-live="polite"></p><div class="notice">删除本地 HTML 后不可撤销。抓取历史保留，不会自动重新下载。</div><p class="error" id="purgeError" aria-live="polite"></p><div class="row" style="justify-content:flex-end;margin-top:24px"><button id="cancelPurge">取消</button><button class="danger" id="doPurge" disabled>删除</button></div></div></dialog><dialog id="failuresDialog" aria-labelledby="failuresTitle"><div class="dialog-head row between"><h2 id="failuresTitle">失败帖子</h2><button id="closeFailures" class="quiet" aria-label="关闭失败列表">✕</button></div><div class="dialog-content"><div id="retryAllWrap"></div><div class="table-wrap"><table><thead><tr><th>标题</th><th>原因</th><th>操作</th></tr></thead><tbody id="failureRows"></tbody></table></div><p id="failureError" class="error" role="alert"></p></div></dialog><dialog id="favoritesDialog" class="favorites-dialog" aria-labelledby="favoritesTitle"><div class="dialog-head row between"><div><h2 id="favoritesTitle">收藏的图片</h2><div class="muted small">收藏图片独立保存，删除原帖或触发磁盘限额清理时均会保留。</div></div><button id="closeFavorites" class="quiet" aria-label="关闭收藏列表">✕</button></div><div class="dialog-content"><div id="favoritesGrid" class="fav-grid"></div><p id="favoritesError" class="error" role="alert"></p><div class="row between pagination"><span class="muted small" id="favShown"></span><div class="row"><button id="favPrev" disabled>上一页</button><span class="small" id="favPageNum">1 / 1</span><button id="favNext" disabled>下一页</button></div></div></div></dialog><dialog id="favLightbox" class="fav-lightbox" aria-label="图片预览"><div class="dialog-head row between"><a id="favLightboxLink" target="_blank" style="color:#a7dcc6;font-size:13px">查看原帖存档</a><button id="closeLightbox" class="quiet" aria-label="关闭预览">✕</button></div><div class="fav-lightbox-body"><img id="favLightboxImg" alt=""></div></dialog><div id="toast" class="toast" role="status" hidden></div>
@@ -3871,7 +3939,7 @@ HUB_JS = r''''use strict';
   function updateFilter(){const value=$('filter').value;const options=new Map(sites.map(site=>[String(site.id),site.name]));for(const option of $('filter').options){if(option.value&&!options.has(option.value))options.set(option.value,option.textContent);} $('filter').replaceChildren(new Option('全部网站',''));for(const [id,name]of options)$('filter').add(new Option(name,id));$('filter').value=value;}
   function updateStats(state){$('archiveCount').textContent=state.archives??0;$('diskCount').textContent=bytes(typeof state.disk==='object'?state.disk?.bytes:state.disk);$('diskCount').title=state.disk?.errors?'部分目录无法统计，磁盘占用不完整。':'存档及运行状态的实际磁盘占用';$('siteCount').replaceChildren(document.createTextNode(sites.length+' '),el('span','/ '+sites.filter(site=>site.enabled).length+' 个启用','small muted'));$('failed').replaceChildren(document.createTextNode(String(Array.isArray(state.failures)?state.failures.length:(state.failures??0))+' '),el('span','查看 →','small'));if($('favCountBadge'))$('favCountBadge').textContent=String(state.favorites??0);const running=sites.filter(site=>site.running),queued=sites.filter(site=>site.queued&&!site.running);$('runStatus').textContent=[running.length?'正在抓取：'+running.map(site=>site.name).join('、'):'',queued.length?'排队等待：'+queued.map(site=>site.name).join('、'):''].filter(Boolean).join(' · ')||'所有任务空闲';$('crawlAll').disabled=!sites.some(site=>site.enabled&&!site.running&&!site.queued);}
   async function refresh(){if(refreshing)return;refreshing=true;try {const [data,state]=await Promise.all([api('/api/sites'),api('/api/hub/state')]);sites=data.sites||[];username=data.username||'';if(!$('hidePostText').disabled)$('hidePostText').checked=Boolean(data.preferences?.hide_post_text);renderSites();updateFilter();updateStats(state);$('pageError').textContent='';}finally{refreshing=false;}}
-  async function loadPosts(){const serial=++listRequest;const size=Number($('pageSize').value);const query=new URLSearchParams({page:String(page),size:String(size),sort:ascending?'oldest':'newest',site:$('filter').value,q:$('search').value.trim()});try {const data=await api('/api/archives?'+query);if(serial!==listRequest)return;count=Number(data.count)||0;const pages=Math.max(1,Math.ceil(count/size));if(page>pages){page=pages;return loadPosts();}$('posts').replaceChildren();for(const row of data.rows||[]){const tr=el('tr'),td=el('td'),a=el('a',row.title,'post-title');a.href=prefix+'/post/'+encodeURIComponent(row.id);td.append(a);tr.append(td,el('td',row.site||'未知网站','muted small'),el('td',row.published_at||'未知','muted small'),el('td',typeof row.size==='string'?row.size:bytes(row.size),'muted small'));$('posts').append(tr);}if(!(data.rows||[]).length){const td=el('td',$('search').value||$('filter').value?'没有匹配的存档。':'还没有存档。添加网站后，按计划自动保存精华帖。','empty');td.colSpan=4;const tr=el('tr');tr.append(td);$('posts').append(tr);}$('shown').textContent=count?'共 '+count+' 条 · 显示 '+((page-1)*size+1)+'–'+Math.min(page*size,count):'共 0 条';$('pageNumber').textContent=page+' / '+pages;$('previousPage').disabled=page<=1;$('nextPage').disabled=page>=pages;$('pageError').textContent='';}catch(error){$('pageError').textContent=message(error);}}
+  async function loadPosts(){const serial=++listRequest;const size=Number($('pageSize').value);const query=new URLSearchParams({page:String(page),size:String(size),sort:ascending?'oldest':'newest',site:$('filter').value,q:$('search').value.trim()});try {const data=await api('/api/archives?'+query);if(serial!==listRequest)return;count=Number(data.count)||0;const pages=Math.max(1,Math.ceil(count/size));if(page>pages){page=pages;return loadPosts();}$('posts').replaceChildren();for(const row of data.rows||[]){const tr=el('tr'),td=el('td'),a=el('a',row.title,'post-title');a.href=prefix+'/post/'+encodeURIComponent(row.id);td.append(a);const atd=el('td',undefined,'muted small');if(row.author){const ab=el('button',row.author,'quiet small');ab.type='button';ab.style.padding='0';ab.title='按作者搜索：'+row.author;ab.addEventListener('click',()=>{$('search').value=row.author;page=1;loadPosts();});atd.append(ab);}else{atd.textContent='未知';}tr.append(td,atd,el('td',row.site||'未知网站','muted small'),el('td',row.published_at||'未知','muted small'),el('td',typeof row.size==='string'?row.size:bytes(row.size),'muted small'));$('posts').append(tr);}if(!(data.rows||[]).length){const td=el('td',$('search').value||$('filter').value?'没有匹配的存档。':'还没有存档。添加网站后，按计划自动保存精华帖。','empty');td.colSpan=5;const tr=el('tr');tr.append(td);$('posts').append(tr);}$('shown').textContent=count?'共 '+count+' 条 · 显示 '+((page-1)*size+1)+'–'+Math.min(page*size,count):'共 0 条';$('pageNumber').textContent=page+' / '+pages;$('previousPage').disabled=page<=1;$('nextPage').disabled=page>=pages;$('pageError').textContent='';}catch(error){$('pageError').textContent=message(error);}}
   function tab(name){for(const n of ['sites','reading','account','about'])$(n+'Tab').hidden=n!==name;document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===name));if(name==='sites')backSites();}
   function openSettings(name='sites'){$('accountForm').reset();$('accountName').value=username;$('accountError').textContent='';tab(name);$('settings').showModal();refresh().catch(error=>notify(message(error)));}
   function backSites(){$('siteForm').hidden=true;$('siteList').hidden=false;$('siteCookie').value='';$('siteCookie').type='password';$('showCookie').textContent='显示';}
@@ -4052,10 +4120,13 @@ def make_hub_server(config):
             if path=='/api/archives':
                 q=parse_qs(parts.query)
                 try:
-                    page=int(q.get('page',['1'])[0]);size=int(q.get('size',['20'])[0]);site=q.get('site',[''])[0];search=q.get('q',[''])[0]
-                    if page<1 or size not in {20,50,100} or len(search)>200:raise ValueError()
+                    page=int(q.get('page',['1'])[0]);size=int(q.get('size',['20'])[0]);site=q.get('site',[''])[0];search=q.get('q',[''])[0];author_q=q.get('author',[''])[0]
+                    if page<1 or size not in {20,50,100} or len(search)>200 or len(author_q)>200:raise ValueError()
                     rows=hub.snapshot()['rows']
-                    rows=[r for r in rows if (not site or str(r['site_id'])==site) and search.casefold() in r['title'].casefold()]
+                    sf=search.casefold();af=author_q.casefold()
+                    rows=[r for r in rows if (not site or str(r['site_id'])==site)
+                          and (not sf or sf in r['title'].casefold() or sf in (r.get('author') or '').casefold())
+                          and (not af or af in (r.get('author') or '').casefold())]
                     sort=q.get('sort',['newest'])[0]
                     if sort not in {'newest','oldest','published_desc','published_asc','archived_desc'}:raise ValueError()
                     ascending=sort in {'oldest','published_asc'}
