@@ -1018,9 +1018,10 @@ def author_from_html(data):
     return ''
 
 
-def shell(title: str, content: str, *, web=False, base_path='', published_at=None, author=None):
+def shell(title: str, content: str, *, web=False, base_path='', published_at=None, author=None, defer_script=True):
     extras = (f'<link rel="manifest" href="{base_path}/manifest.webmanifest"><link rel="icon" href="{base_path}/icon.svg">'
-              f'<meta name="theme-color" content="#39634d"><script src="{base_path}/app.js" defer></script>') if web else ''
+              '<meta name="theme-color" content="#39634d">'
+              +(f'<script src="{base_path}/app.js" defer></script>' if defer_script else '')) if web else ''
     if published_at:
         extras += '<meta name="discuz-published-at" content="' + html.escape(published_at, quote=True) + '">'
     if author:
@@ -2896,7 +2897,8 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
             marker = b'<!--reader-content-->'
             fold_text = not hide_text
             body_class = 'post-body text-hidden' if hide_text else 'post-body text-folded'
-            page = shell(title,controls+'<section class="'+body_class+'"><!--reader-content--></section>',web=True,base_path=prefix)
+            early_script = '<script src="'+html.escape(prefix+'/app.js',quote=True)+'"></script>'
+            page = shell(title,controls+early_script+'<section class="'+body_class+'"><!--reader-content--></section>',web=True,base_path=prefix,defer_script=False)
             before,after = page.rsplit(marker,1)
             fav = get_favorites(create=False)
             favorited = fav.hashes() if fav is not None else set()
@@ -3151,21 +3153,22 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
                 script += "const dialog=document.getElementById('failures-dialog');document.getElementById('show-failures')?.addEventListener('click',()=>dialog.showModal());const disk=document.getElementById('disk-usage');if(disk){const refreshDisk=async()=>{try{const r=await fetch("+json.dumps(prefix+'/api/disk')+",{cache:'no-store'});if(!r.ok)return;const d=await r.json();if(d)disk.textContent='存档及状态磁盘占用：'+(d.bytes/1048576).toFixed(2)+' MiB'+(d.errors?'（统计不完整）':'');}catch{}};refreshDisk();setInterval(refreshDisk,60000);}"
                 script += (
                     "(()=>{"
+                    "if(window.__daPostInit)return;window.__daPostInit=1;"
                     "const toast=document.getElementById('post-toast');let toastTimer;"
                     "function notify(t){if(!toast)return;toast.textContent=t;toast.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>toast.hidden=true,3000);}"
                     "const delBtn=document.getElementById('quick-delete-btn');"
                     "if(delBtn){"
                     "let armed=false,armTimer=null;"
                     "const disarm=()=>{armed=false;clearTimeout(armTimer);delBtn.classList.remove('is-armed');delBtn.textContent='删除';};"
-                    "delBtn.addEventListener('click',async()=>{if(delBtn.disabled)return;if(!armed){armed=true;delBtn.classList.add('is-armed');delBtn.textContent='确认删除';armTimer=setTimeout(disarm,4000);return;}clearTimeout(armTimer);armed=false;delBtn.disabled=true;delBtn.textContent='删除中…';try{const r=await fetch(delBtn.dataset.deleteUrl,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:delBtn.dataset.csrf,confirm:'delete'}).toString()});if(r.ok||r.status===410){location.assign(delBtn.dataset.backUrl);return;}const t=await r.text();throw new Error(t||('删除失败（'+r.status+'）'));}catch(e){delBtn.disabled=false;disarm();notify(e.message||'删除失败');}});"
+                    "delBtn.addEventListener('click',async()=>{if(delBtn.disabled)return;if(!armed){armed=true;delBtn.classList.add('is-armed');delBtn.textContent='确认删除';armTimer=setTimeout(disarm,4000);return;}clearTimeout(armTimer);armed=false;delBtn.disabled=true;delBtn.textContent='删除中…';try{window.stop();}catch{}try{const r=await fetch(delBtn.dataset.deleteUrl,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:delBtn.dataset.csrf,confirm:'delete'}).toString()});if(r.ok||r.status===410){location.assign(delBtn.dataset.backUrl);return;}const t=await r.text();throw new Error(t||('删除失败（'+r.status+'）'));}catch(e){delBtn.disabled=false;disarm();notify(e.message||'删除失败');}});"
                     "delBtn.addEventListener('blur',()=>{if(armed)disarm();});"
                     "}"
-                    "const favAll=document.getElementById('fav-all-btn'),body=document.querySelector('.post-body');"
-                    "function syncFavAll(){if(!favAll)return;const btns=Array.from(document.querySelectorAll('.img-fav-btn'));if(!btns.length){favAll.hidden=true;return;}favAll.hidden=false;const all=btns.every(b=>b.classList.contains('is-fav'));favAll.classList.toggle('is-all',all);favAll.textContent='收藏全部';}"
+                    "const favAll=document.getElementById('fav-all-btn');"
+                    "function syncFavAll(finalCheck=false){if(!favAll)return;const btns=Array.from(document.querySelectorAll('.img-fav-btn'));if(!btns.length){if(finalCheck)favAll.hidden=true;return;}favAll.hidden=false;const all=btns.every(b=>b.classList.contains('is-fav'));favAll.classList.toggle('is-all',all);favAll.textContent='收藏全部';}"
                     "function markHash(hash,on){document.querySelectorAll('.img-fav-btn').forEach(b=>{if(b.dataset.imgHash===hash){b.classList.toggle('is-fav',on);b.textContent=on?'★':'☆';b.setAttribute('aria-pressed',on?'true':'false');const l=on?'取消收藏':'收藏图片';b.setAttribute('aria-label',l);b.title=l;}});syncFavAll();}"
-                    "if(favAll&&body){"
-                    "syncFavAll();"
-                    "body.addEventListener('click',async e=>{const btn=e.target.closest?.('.img-fav-btn');if(!btn||btn.disabled)return;btn.disabled=true;try{const r=await fetch(favAll.dataset.toggleUrl,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},body:new URLSearchParams({csrf:favAll.dataset.csrf,index:btn.dataset.imgIdx,hash:btn.dataset.imgHash||''}).toString()});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||'操作失败');markHash(d.sha256||btn.dataset.imgHash,Boolean(d.favorited));notify(d.favorited?'已收藏图片':'已取消收藏');}catch(err){notify(err.message||'收藏失败');}finally{btn.disabled=false;}});"
+                    "if(favAll){"
+                    "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>syncFavAll(true),{once:true});else syncFavAll(true);"
+                    "document.addEventListener('click',async e=>{const btn=e.target.closest?.('.img-fav-btn');if(!btn||btn.disabled)return;btn.disabled=true;try{const r=await fetch(favAll.dataset.toggleUrl,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},body:new URLSearchParams({csrf:favAll.dataset.csrf,index:btn.dataset.imgIdx,hash:btn.dataset.imgHash||''}).toString()});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||'操作失败');markHash(d.sha256||btn.dataset.imgHash,Boolean(d.favorited));notify(d.favorited?'已收藏图片':'已取消收藏');}catch(err){notify(err.message||'收藏失败');}finally{btn.disabled=false;}});"
                     "favAll.addEventListener('click',async()=>{if(favAll.disabled)return;favAll.disabled=true;try{const r=await fetch(favAll.dataset.url,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},body:new URLSearchParams({csrf:favAll.dataset.csrf}).toString()});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||'收藏失败');(d.hashes||[]).forEach(h=>markHash(h,true));notify(d.added?('已收藏本帖全部 '+d.total_in_post+' 张图片'):'本帖图片均已收藏');}catch(err){notify(err.message||'收藏失败');}finally{favAll.disabled=false;}});"
                     "}"
                     "})();"

@@ -159,6 +159,11 @@ class PostUXAndFavoritesHTTPTests(unittest.TestCase):
             self.assertNotIn(b'Body text.', body.split(b'<details class="post-text-fold">', 1)[0])
             self.assertIn(b'class="post-fab"', body)
             self.assertIn(b'id="quick-delete-btn"', body)
+            # app.js must be loaded before .post-body without defer so buttons work while images stream.
+            script_tag = f'<script src="{self.prefix}/s/{site_id}/app.js"></script>'.encode('utf-8')
+            self.assertIn(script_tag, body)
+            self.assertLess(body.index(script_tag), body.index(b'<section class="post-body'))
+            self.assertNotIn(b'app.js" defer', body)
             self.assertNotIn(b'id="undo-delete-bar"', body)
             self.assertIn(b'id="fav-all-btn"', body)
             self.assertIn(b'class="img-fav-wrap"', body)
