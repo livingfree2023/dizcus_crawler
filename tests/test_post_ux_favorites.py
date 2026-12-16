@@ -1,0 +1,267 @@
+"""Tests for streamlined post UI, 5-second undo delete, and favorite images with disk-limit exemption.
+
+All fixtures are neutral local bytes; all HTTP requests stay on localhost.
+"""
+from __future__ import annotations
+
+import base64
+from dataclasses import replace
+import hashlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from urllib.parse import urlencode
+
+import discuz_archive as a
+from tests.test_discuz_archive import GIF, PNG
+from tests import test_hub_http
+from tests.test_hub_http import running_hub
+
+Base = test_hub_http.HubHTTPTests  # helpers only; deleted below so discovery skips it
+
+GIF_URI = 'data:image/gif;base64,' + base64.b64encode(GIF).decode()
+PNG_URI = 'data:image/png;base64,' + base64.b64encode(PNG).decode()
+GIF_SHA = hashlib.sha256(GIF).hexdigest()
+PNG_SHA = hashlib.sha256(PNG).hexdigest()
+
+
+class FavoriteUnitTests(unittest.TestCase):
+    def test_decode_and_extract_matches_inline_parser_indices(self):
+        html_doc = (
+            '<!doctype html><html><head><title>Neutral</title></head><body><main>'
+            '<h1>Duplicate Heading</h1>'
+            '<script><img src="' + GIF_URI + '"></script>'
+            '<p><img src="https://remote.invalid/ignore.png"></p>'
+            '<p><img src="' + GIF_URI + '" alt="first"></p>'
+            '<p><img src="' + PNG_URI + '" alt="second"></p>'
+            '</main></body></html>'
+        )
+        extracted = a.extract_archive_images(io.BytesIO(html_doc.encode('utf-8')))
+        self.assertEqual(len(extracted), 2)
+        self.assertEqual(extracted[0][0], 0)
+        self.assertEqual(extracted[0][1], 'image/gif')
+        self.assertEqual(extracted[0][3], GIF)
+        self.assertEqual(extracted[0][4], GIF_SHA)
+        self.assertEqual(extracted[1][0], 1)
+        self.assertEqual(extracted[1][1], 'image/png')
+        self.assertEqual(extracted[1][3], PNG)
+        self.assertEqual(extracted[1][4], PNG_SHA)
+
+        only_second = a.extract_archive_images(io.BytesIO(html_doc.encode('utf-8')), target_index=1)
+        self.assertEqual(len(only_second), 1)
+        self.assertEqual(only_second[0][4], PNG_SHA)
+
+        # InlineArchiveParser without favorited_hashes stays unchanged (no fav button).
+        plain = []
+        a.stream_archive(io.BytesIO(html_doc.encode('utf-8')), plain.append)
+        self.assertNotIn('img-fav-btn', ''.join(plain))
+
+        # With favorited_hashes={GIF_SHA}, index 0 is favorited and index 1 is not.
+        annotated = []
+        a.stream_archive(io.BytesIO(html_doc.encode('utf-8')), annotated.append, favorited_hashes={GIF_SHA})
+        rendered = ''.join(annotated)
+        self.assertIn('data-img-idx="0" data-img-hash="' + GIF_SHA + '"', rendered)
+        self.assertIn('class="img-fav-btn is-fav" data-img-idx="0"', rendered)
+        self.assertIn('class="img-fav-btn" data-img-idx="1"', rendered)
+
+    def test_favorite_store_dedup_persist_and_remove(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fav = a.FavoriteStore(root / 'fav.sqlite3', root / 'favorites')
+            fid1, added1, sha1 = fav.add(GIF, 'image/gif', 'gif', site_id=1, site_name='Site A', archive_id=10, post_title='Neutral 1', image_index=0)
+            self.assertTrue(added1)
+            self.assertEqual(sha1, GIF_SHA)
+            fid2, added2, _ = fav.add(GIF, 'image/gif', 'gif', site_id=2, site_name='Site B', archive_id=20, post_title='Neutral 2', image_index=1)
+            self.assertFalse(added2)
+            self.assertEqual(fid1, fid2)
+            self.assertEqual(fav.count(), 1)
+            self.assertTrue(fav.has(GIF_SHA))
+
+            stored = root / 'favorites' / (GIF_SHA + '.gif')
+            self.assertTrue(stored.is_file())
+            self.assertEqual(stored.read_bytes(), GIF)
+
+            opened = fav.open_image(fid1)
+            self.assertIsNotNone(opened)
+            row, stream = opened
+            with stream:
+                self.assertEqual(row['mime'], 'image/gif')
+                self.assertEqual(stream.read(), GIF)
+
+            self.assertTrue(fav.remove_by_hash(GIF_SHA))
+            self.assertFalse(fav.has(GIF_SHA))
+            self.assertEqual(fav.count(), 0)
+            self.assertFalse(stored.exists())
+
+
+class PostUXAndFavoritesHTTPTests(unittest.TestCase):
+    prefix = Base.prefix
+    password = Base.password
+    setUp = Base.setUp
+    request = Base.request
+    remember = Base.remember
+    post = Base.post
+    setup = Base.setup
+    add_site = Base.add_site
+
+    def seed_post(self, server, site_id, tid, title, images, published_at='2026-12-01 10:00:00'):
+        site = server.hub.site(site_id)
+        cfg = server.hub.site_config(site)
+        imgs_html = ''.join(f'<p><img src="{uri}" alt="img-{i}"></p>' for i, uri in enumerate(images))
+        data = a.shell(title, f'<article><h1>{title}</h1><p>Body text.</p>{imgs_html}</article>', published_at=published_at)
+        store = a.Store(cfg)
+        try:
+            store.save(tid, title, data)
+            row = dict(store.known(tid))
+        finally:
+            store.close()
+        server.hub.refresh_snapshot()
+        return cfg, row, data
+
+    def post_form(self, server, path, fields, *, cookie=None, headers=None):
+        req_headers = {'Content-Type': 'application/x-www-form-urlencoded'}
+        if headers:
+            req_headers.update(headers)
+        return self.request(server, path, 'POST', urlencode(fields).encode('ascii'), req_headers, cookie=cookie)
+
+    def test_streamlined_post_ui_undo_delete_and_favorites_workflow(self):
+        with running_hub(self.config) as server:
+            self.setup(server)
+            site_id = self.add_site(server, 'Photo Forum', 'https://photo.example.org/')
+            _, row, _ = self.seed_post(server, site_id, '101', 'Neutral Gallery Post', [GIF_URI, PNG_URI])
+
+            # 1. Homepage has favorites entry & gallery dialog.
+            status, _, home = self.request(server, '/')
+            self.assertEqual(status, 200)
+            self.assertIn(b'id="openFavorites"', home)
+            self.assertIn(b'id="favCountBadge"', home)
+            self.assertIn(b'id="favoritesDialog"', home)
+
+            # 2. Post page has streamlined top bar, collapsed details, undo bar, and hover star buttons.
+            post_url = f'/post/{site_id}-{row["id"]}'
+            status, _, body = self.request(server, post_url)
+            self.assertEqual(status, 200)
+            self.assertIn(b'<details class="post-info">', body)
+            self.assertIn(b'id="quick-delete-btn"', body)
+            self.assertIn(b'id="undo-delete-bar"', body)
+            self.assertIn(b'id="fav-all-btn"', body)
+            self.assertIn(b'class="img-fav-wrap"', body)
+            self.assertIn(b'class="img-fav-btn"', body)
+
+            # Verify app.js contains 5-second undo delete and favorite handlers.
+            status, _, app_js = self.request(server, f'/s/{site_id}/app.js')
+            self.assertEqual(status, 200)
+            self.assertIn(b'setTimeout(commitDelete,5000)', app_js)
+            self.assertIn(b'undo-delete-btn', app_js)
+            self.assertIn(b'img-fav-btn', app_js)
+
+            # 3. Auth / CSRF / Origin checks on favorite endpoints.
+            toggle_url = f'/s/{site_id}/api/post/{row["id"]}/favorites/toggle'
+            all_url = f'/s/{site_id}/api/post/{row["id"]}/favorites/all'
+            self.assertEqual(self.post_form(server, toggle_url, {'csrf': self.csrf, 'index': '0'}, cookie='')[0], 401)
+            self.assertEqual(self.post_form(server, toggle_url, {'csrf': 'bad', 'index': '0'})[0], 403)
+            self.assertEqual(self.post_form(server, toggle_url, {'csrf': self.csrf, 'index': '0'}, headers={'Origin': 'https://evil.invalid'})[0], 403)
+
+            # 4. Toggle single image favorite on -> reflected on post page -> toggle off.
+            status, _, res = self.post_form(server, toggle_url, {'csrf': self.csrf, 'index': '0', 'hash': GIF_SHA})
+            self.assertEqual(status, 200, res)
+            payload = json.loads(res)
+            self.assertTrue(payload['ok'])
+            self.assertTrue(payload['favorited'])
+            self.assertEqual(payload['sha256'], GIF_SHA)
+            self.assertEqual(payload['count'], 1)
+
+            body = self.request(server, post_url)[2]
+            self.assertIn(b'class="img-fav-btn is-fav" data-img-idx="0"', body)
+            self.assertIn(b'class="img-fav-btn" data-img-idx="1"', body)
+
+            # Toggle off.
+            status, _, res = self.post_form(server, toggle_url, {'csrf': self.csrf, 'index': '0', 'hash': GIF_SHA})
+            self.assertEqual(status, 200)
+            self.assertFalse(json.loads(res)['favorited'])
+            self.assertEqual(json.loads(res)['count'], 0)
+
+            # 5. Favorite ALL images in post in one click.
+            status, _, res = self.post_form(server, all_url, {'csrf': self.csrf})
+            self.assertEqual(status, 200, res)
+            all_payload = json.loads(res)
+            self.assertEqual(all_payload['added'], 2)
+            self.assertEqual(all_payload['total_in_post'], 2)
+            self.assertEqual(all_payload['count'], 2)
+
+            # Repeat favorite-all is idempotent (added == 0).
+            status, _, res = self.post_form(server, all_url, {'csrf': self.csrf})
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(res)['added'], 0)
+            self.assertEqual(json.loads(res)['count'], 2)
+
+            # 6. Homepage API returns favorites count, list, and exact image bytes.
+            state = json.loads(self.request(server, '/api/hub/state')[2])
+            self.assertEqual(state['favorites'], 2)
+
+            fav_list = json.loads(self.request(server, '/api/favorites')[2])
+            self.assertEqual(fav_list['count'], 2)
+            by_sha = {item['sha256']: item for item in fav_list['items']}
+            self.assertEqual(set(by_sha), {GIF_SHA, PNG_SHA})
+            self.assertEqual(by_sha[GIF_SHA]['post_title'], 'Neutral Gallery Post')
+            self.assertEqual(by_sha[GIF_SHA]['site_name'], 'Photo Forum')
+            self.assertTrue(by_sha[GIF_SHA]['post_url'].endswith(post_url))
+
+            # Unauthenticated image fetch is rejected; authenticated returns exact bytes.
+            img_path = by_sha[GIF_SHA]['image_url'][len(self.prefix):]
+            self.assertEqual(self.request(server, img_path, cookie='')[0], 401)
+            status, hdrs, raw_bytes = self.request(server, img_path)
+            self.assertEqual(status, 200)
+            self.assertEqual(hdrs['Content-Type'], 'image/gif')
+            self.assertEqual(raw_bytes, GIF)
+
+            # 7. Delete one favorite from homepage gallery API.
+            status, _, res = self.post(server, '/api/favorites/delete', {'id': by_sha[PNG_SHA]['id']})
+            self.assertEqual(status, 200, res)
+            self.assertTrue(json.loads(res)['removed'])
+            self.assertEqual(json.loads(res)['count'], 1)
+            self.assertEqual(self.request(server, by_sha[PNG_SHA]['image_url'][len(self.prefix):])[0], 404)
+
+    def test_favorited_images_survive_site_disk_limit_auto_cleanup(self):
+        with running_hub(self.config) as server:
+            self.setup(server)
+            site_id = self.add_site(server, 'Quota Site', 'https://quota.example.org/')
+            cfg, old_row, _ = self.seed_post(server, site_id, '201', 'Older Post', [GIF_URI], published_at='2026-11-01 00:00:00')
+            _, new_row, _ = self.seed_post(server, site_id, '202', 'Newer Post', [PNG_URI], published_at='2026-12-01 00:00:00')
+
+            # Favorite the image from the older post.
+            toggle_url = f'/s/{site_id}/api/post/{old_row["id"]}/favorites/toggle'
+            status, _, res = self.post_form(server, toggle_url, {'csrf': self.csrf, 'index': '0', 'hash': GIF_SHA})
+            self.assertEqual(status, 200, res)
+            fav_id = json.loads(res)['id']
+
+            # Set disk_limit_bytes tight enough to force auto-deletion of the older post.
+            new_size = a.allocated_bytes((cfg.output_dir / new_row['filename']).lstat())
+            limited_cfg = replace(cfg, disk_limit_bytes=new_size)
+            store = a.Store(limited_cfg)
+            try:
+                store.enforce_disk_limit()
+            finally:
+                store.close()
+
+            # Older post HTML is auto-deleted by disk limit (410 Gone), newer post remains.
+            self.assertFalse((cfg.output_dir / old_row['filename']).exists())
+            self.assertEqual(self.request(server, f'/post/{site_id}-{old_row["id"]}')[0], 410)
+            self.assertEqual(self.request(server, f'/post/{site_id}-{new_row["id"]}')[0], 200)
+
+            # Favorited image from the auto-deleted post is 100% preserved and readable!
+            fav_list = json.loads(self.request(server, '/api/favorites')[2])
+            self.assertEqual(fav_list['count'], 1)
+            self.assertEqual(fav_list['items'][0]['sha256'], GIF_SHA)
+            status, hdrs, raw_bytes = self.request(server, f'/api/favorites/{fav_id}/image')
+            self.assertEqual(status, 200)
+            self.assertEqual(hdrs['Content-Type'], 'image/gif')
+            self.assertEqual(raw_bytes, GIF)
+
+
+del Base
+
+if __name__ == '__main__':
+    unittest.main()

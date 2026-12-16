@@ -40,7 +40,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit, quo
 from urllib.request import Request, build_opener, HTTPCookieProcessor, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 
-VERSION = '2.0.4'
+VERSION = '2.0.5'
 PURGE_DAYS = (0, 30, 90, 180)
 LOG = logging.getLogger('discuz-archive')
 TRACE = secrets.token_hex(6)
@@ -849,7 +849,35 @@ nav{display:flex;gap:24px;margin-top:24px;font-size:14px}footer{margin-top:36px;
 @media(max-width:650px){html{background:#fff}main{margin:0;padding:28px 22px;border:0}h1{font-size:25px}.posts a{display:block}.posts time{display:block;margin-top:4px}}
 @media print{html{background:#fff}main{border:0;margin:0;padding:0;max-width:none}footer{display:none}}
 '''
-STYLE += '.post-body{min-width:0;overflow-wrap:anywhere}.post-body img{display:block;max-width:100%;height:auto;margin:20px auto}.post-actions~form button{font:inherit;padding:8px 14px;background:#39634d;color:#fff;border:0;border-radius:6px}.post-actions~form button:disabled{opacity:.5}.post-actions{display:flex;gap:18px;flex-wrap:wrap;align-items:center}.post-body table{max-width:100%;display:block;overflow-x:auto}.post-body.text-hidden :not(img):empty{display:none}.danger{color:#a73535}.danger-button{background:#a73535;color:#fff;padding:10px 16px;border:0;border-radius:6px}dialog{border:0;border-radius:12px;max-width:90vw;width:850px;max-height:80vh;overflow:auto;padding:24px;color:#26362c}dialog::backdrop{background:#0006}dialog form{margin:8px 0}dialog .archive-list td{white-space:normal}'
+STYLE += '.post-body{min-width:0;overflow-wrap:anywhere}.post-body img{display:block;max-width:100%;height:auto;margin:20px auto}.post-actions~form button,.post-info-body form button{font:inherit;font-size:13px;padding:6px 12px;background:#39634d;color:#fff;border:0;border-radius:6px;cursor:pointer}.post-actions~form button:disabled,.post-info-body form button:disabled{opacity:.5}.post-actions{display:flex;gap:18px;flex-wrap:wrap;align-items:center;font-size:14px;margin-bottom:10px}.post-body table{max-width:100%;display:block;overflow-x:auto}.post-body.text-hidden :not(img):empty{display:none}.danger{color:#a73535}.danger-button{background:#a73535;color:#fff;padding:10px 16px;border:0;border-radius:6px;cursor:pointer}dialog{border:0;border-radius:12px;max-width:90vw;width:850px;max-height:80vh;overflow:auto;padding:24px;color:#26362c}dialog::backdrop{background:#0006}dialog form{margin:8px 0}dialog .archive-list td{white-space:normal}'
+STYLE += '''
+.post-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px;font-size:14px}
+.post-top-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.back-link{text-decoration:none;color:var(--muted)}.back-link:hover{color:#39634d}
+.fav-all-btn,.danger-link{font:inherit;font-size:13px;padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:#fff;cursor:pointer;color:var(--ink)}
+.fav-all-btn:hover{background:#f4f7f5;border-color:#c6d5cc}.fav-all-btn.is-all{color:#9a6b00;border-color:#ead38a;background:#fffbf0}
+.danger-link{color:#a73535;border-color:#ebd4d4}.danger-link:hover{background:#fdf4f4}
+.fav-all-btn:disabled,.danger-link:disabled{opacity:.5;cursor:default}
+.post-info{margin:0 0 22px;border:1px solid var(--line);border-radius:8px;background:#fafbfa;font-size:13px}
+.post-info summary{padding:9px 14px;color:var(--muted);user-select:none;list-style:none;display:flex;align-items:center;gap:8px}
+.post-info summary::-webkit-details-marker{display:none}
+.post-info summary::before{content:"▸";font-size:11px;transition:transform .15s}
+.post-info[open] summary::before{transform:rotate(90deg)}
+.post-info-body{padding:10px 14px 14px;border-top:1px solid var(--line)}
+.post-info-body p{margin:0 0 8px}.post-info-body p:last-child{margin-bottom:0}
+.img-fav-wrap{position:relative;display:block;width:fit-content;max-width:100%;margin:20px auto}
+.img-fav-wrap img{display:block;max-width:100%;height:auto;margin:0}
+.img-fav-btn{position:absolute;top:10px;right:10px;width:36px;height:36px;border-radius:50%;border:0;background:rgba(24,34,29,.68);color:#fff;font-size:18px;line-height:1;cursor:pointer;display:grid;place-items:center;opacity:0;transition:opacity .15s,transform .15s,background .15s;backdrop-filter:blur(4px);padding:0}
+.img-fav-wrap:hover .img-fav-btn,.img-fav-wrap:focus-within .img-fav-btn,.img-fav-btn.is-fav{opacity:1}
+.img-fav-btn.is-fav{color:#f6c445;background:rgba(24,34,29,.84)}
+.img-fav-btn:hover{transform:scale(1.08)}
+@media(hover:none){.img-fav-btn{opacity:.88}}
+main.is-deleting .post-body,main.is-deleting .post-info,main.is-deleting h1{opacity:.25;pointer-events:none;transition:opacity .2s}
+.undo-bar,.post-toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#233e33;color:#fff;border-radius:10px;padding:12px 18px;font-size:14px;display:flex;align-items:center;gap:14px;box-shadow:0 8px 28px rgba(0,0,0,.22);z-index:20;max-width:calc(100vw - 32px)}
+.undo-bar button{font:inherit;font-size:13px;font-weight:600;padding:5px 12px;border:0;border-radius:6px;background:#f6c445;color:#1e2b22;cursor:pointer}
+.undo-bar button:hover{background:#ffcf54}
+.undo-bar[hidden],.post-toast[hidden]{display:none!important}
+'''
 CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
 STYLE += '''
 .toolbar{display:flex;gap:14px;align-items:end;flex-wrap:wrap;margin:26px 0 22px}.toolbar label{display:flex;flex-direction:column;gap:4px;color:#657469;font-size:12px}.toolbar select,.toolbar button{font:inherit;font-size:14px;padding:8px 12px;border:1px solid #dbe2da;border-radius:4px;background:#fff;color:#29342e}.toolbar button{background:#39634d;color:#fff;border-color:#39634d;cursor:pointer}
@@ -2248,6 +2276,261 @@ def open_archive_file(config, row):
     return os.fdopen(descriptor,'rb')
 
 
+FAVORITE_EXT = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif'}
+DATA_IMG_RE = re.compile(r'^data:(image/(?:png|jpe?g|gif|webp|avif));base64,([A-Za-z0-9+/=\s]+)$', re.I)
+FAVORITE_SCHEMA = '''
+CREATE TABLE IF NOT EXISTS favorite_images(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ sha256 TEXT NOT NULL UNIQUE,
+ mime TEXT NOT NULL,
+ ext TEXT NOT NULL,
+ size INTEGER NOT NULL,
+ site_id INTEGER NOT NULL DEFAULT 0,
+ site_name TEXT NOT NULL DEFAULT '',
+ archive_id INTEGER NOT NULL DEFAULT 0,
+ post_title TEXT NOT NULL DEFAULT '',
+ image_index INTEGER NOT NULL DEFAULT 0,
+ favorited_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS fav_time ON favorite_images(favorited_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS fav_source ON favorite_images(site_id, archive_id);
+'''
+
+
+def decode_data_image(source: str):
+    match = DATA_IMG_RE.fullmatch(source)
+    if not match:
+        return None
+    mime = match[1].lower()
+    if mime == 'image/jpg':
+        mime = 'image/jpeg'
+    try:
+        raw = base64.b64decode(match[2], validate=False)
+    except ValueError:
+        return None
+    if not raw:
+        return None
+    try:
+        mime = image_type(raw)
+    except ArchiveError:
+        pass
+    ext = FAVORITE_EXT.get(mime)
+    if not ext:
+        return None
+    return mime, ext, raw, hashlib.sha256(raw).hexdigest()
+
+
+class _ArchiveImageExtractor(HTMLParser):
+    """Stream-extract valid embedded images with indices matching InlineArchiveParser."""
+    def __init__(self, target_index=None):
+        super().__init__(convert_charrefs=True)
+        self.target_index = target_index
+        self.blocked = []
+        self.title_removed = False
+        self.index = 0
+        self.images = []
+        self.done = False
+
+    def handle_starttag(self, tag, attrs):
+        if self.done:
+            return
+        if self.blocked:
+            if tag not in VOID:
+                self.blocked.append(tag)
+            return
+        if tag in InlineArchiveParser.blocked_tags:
+            if tag not in VOID:
+                self.blocked = [tag]
+            return
+        if tag == 'h1' and not self.title_removed:
+            self.title_removed = True
+            self.blocked = ['h1']
+            return
+        if tag == 'img':
+            source = dict(attrs).get('src') or ''
+            decoded = decode_data_image(source)
+            if decoded is None:
+                return
+            idx = self.index
+            self.index += 1
+            if self.target_index is None or idx == self.target_index:
+                mime, ext, raw, sha = decoded
+                self.images.append((idx, mime, ext, raw, sha))
+                if self.target_index is not None:
+                    self.done = True
+
+    def handle_endtag(self, tag):
+        if self.blocked and tag in self.blocked:
+            self.blocked = self.blocked[:len(self.blocked)-1-self.blocked[::-1].index(tag)]
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in VOID:
+            self.handle_endtag(tag)
+
+
+def extract_archive_images(src, target_index=None, max_pending=64*1024*1024):
+    decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+    parser = _ArchiveImageExtractor(target_index=target_index)
+    while not parser.done and (chunk := src.read(128*1024)):
+        parser.feed(decoder.decode(chunk))
+        if len(parser.rawdata) > max_pending:
+            raise ArchiveError('Archive HTML tag exceeds reader buffer limit')
+    if not parser.done:
+        parser.feed(decoder.decode(b'', final=True))
+    parser.close()
+    return parser.images
+
+
+class FavoriteStore:
+    """Persist favorited images independently so site disk-limit cleanup never deletes them."""
+    def __init__(self, db_path: Path, storage_dir: Path):
+        self.db_path = Path(db_path)
+        self.storage_dir = Path(storage_dir)
+        self._lock = threading.Lock()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.storage_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with self._db() as db:
+            db.executescript(FAVORITE_SCHEMA)
+        if self.db_path.exists():
+            os.chmod(self.db_path, 0o600)
+
+    @contextmanager
+    def _db(self):
+        db = sqlite3.connect(self.db_path, timeout=10)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute('PRAGMA busy_timeout=10000')
+            db.execute('PRAGMA synchronous=FULL')
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def file_path(self, sha256: str, ext: str) -> Path:
+        if not re.fullmatch(r'[0-9a-f]{64}', sha256) or ext not in FAVORITE_EXT.values():
+            raise ArchiveError('Invalid favorite image identity')
+        return self.storage_dir / (sha256 + '.' + ext)
+
+    def hashes(self) -> set[str]:
+        with self._db() as db:
+            return {row[0] for row in db.execute('SELECT sha256 FROM favorite_images')}
+
+    def has(self, sha256: str) -> bool:
+        if not isinstance(sha256, str) or not re.fullmatch(r'[0-9a-f]{64}', sha256):
+            return False
+        with self._db() as db:
+            return db.execute('SELECT 1 FROM favorite_images WHERE sha256=?', (sha256,)).fetchone() is not None
+
+    def count(self) -> int:
+        with self._db() as db:
+            return int(db.execute('SELECT count(*) FROM favorite_images').fetchone()[0])
+
+    def add(self, raw: bytes, mime: str, ext: str, *, sha256: str | None = None,
+            site_id: int = 0, site_name: str = '', archive_id: int = 0,
+            post_title: str = '', image_index: int = 0):
+        digest = sha256 or hashlib.sha256(raw).hexdigest()
+        target = self.file_path(digest, ext)
+        with self._lock:
+            self.storage_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if not target.exists():
+                fd, tmp = tempfile.mkstemp(prefix='.fav-', dir=self.storage_dir)
+                try:
+                    with os.fdopen(fd, 'wb') as out:
+                        out.write(raw)
+                        out.flush()
+                        os.fsync(out.fileno())
+                    os.chmod(tmp, 0o600)
+                    os.replace(tmp, target)
+                    fsync_dir(self.storage_dir)
+                except BaseException:
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+                    raise
+            now = datetime.now(timezone.utc).isoformat(timespec='seconds')
+            with self._db() as db:
+                db.execute('BEGIN IMMEDIATE')
+                existing = db.execute('SELECT id FROM favorite_images WHERE sha256=?', (digest,)).fetchone()
+                if existing:
+                    return int(existing['id']), False, digest
+                cursor = db.execute(
+                    'INSERT INTO favorite_images(sha256,mime,ext,size,site_id,site_name,archive_id,post_title,image_index,favorited_at) '
+                    'VALUES(?,?,?,?,?,?,?,?,?,?)',
+                    (digest, mime, ext, len(raw), int(site_id), str(site_name)[:120],
+                     int(archive_id), str(post_title)[:300], int(image_index), now))
+                return int(cursor.lastrowid), True, digest
+
+    def _unlink_safe(self, sha256: str, ext: str):
+        try:
+            target = self.file_path(sha256, ext)
+            info = target.lstat()
+            if stat.S_ISREG(info.st_mode):
+                target.unlink()
+                fsync_dir(self.storage_dir)
+        except (FileNotFoundError, ArchiveError, OSError):
+            pass
+
+    def remove_by_hash(self, sha256: str) -> bool:
+        if not isinstance(sha256, str) or not re.fullmatch(r'[0-9a-f]{64}', sha256):
+            return False
+        with self._lock:
+            with self._db() as db:
+                db.execute('BEGIN IMMEDIATE')
+                row = db.execute('SELECT id,sha256,ext FROM favorite_images WHERE sha256=?', (sha256,)).fetchone()
+                if not row:
+                    return False
+                db.execute('DELETE FROM favorite_images WHERE id=?', (row['id'],))
+            self._unlink_safe(row['sha256'], row['ext'])
+            return True
+
+    def remove_by_id(self, fav_id: int) -> bool:
+        if type(fav_id) is not int or fav_id < 1:
+            return False
+        with self._lock:
+            with self._db() as db:
+                db.execute('BEGIN IMMEDIATE')
+                row = db.execute('SELECT id,sha256,ext FROM favorite_images WHERE id=?', (fav_id,)).fetchone()
+                if not row:
+                    return False
+                db.execute('DELETE FROM favorite_images WHERE id=?', (fav_id,))
+            self._unlink_safe(row['sha256'], row['ext'])
+            return True
+
+    def get(self, fav_id: int):
+        if type(fav_id) is not int or fav_id < 1:
+            return None
+        with self._db() as db:
+            row = db.execute('SELECT * FROM favorite_images WHERE id=?', (fav_id,)).fetchone()
+            return dict(row) if row else None
+
+    def list_items(self, page: int = 1, size: int = 60):
+        offset = (page - 1) * size
+        with self._db() as db:
+            total = int(db.execute('SELECT count(*) FROM favorite_images').fetchone()[0])
+            rows = [dict(r) for r in db.execute(
+                'SELECT * FROM favorite_images ORDER BY favorited_at DESC, id DESC LIMIT ? OFFSET ?',
+                (size, offset))]
+        return total, rows
+
+    def open_image(self, fav_id: int):
+        row = self.get(fav_id)
+        if not row:
+            return None
+        target = self.file_path(row['sha256'], row['ext'])
+        try:
+            fd = os.open(target, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise ArchiveError('Favorite image is not a regular file')
+        return row, os.fdopen(fd, 'rb')
+
+
 class InlineArchiveParser(HTMLParser):
     """Render untrusted archive HTML inside the trusted reader without active content."""
     allowed = {'article','section','div','p','span','br','hr','wbr','h1','h2','h3','h4','h5','h6',
@@ -2257,10 +2540,12 @@ class InlineArchiveParser(HTMLParser):
     blocked_tags = {'head','title','script','style','iframe','object','embed','svg','math','form',
                     'button','input','textarea','select','template','noscript','audio','video','canvas'}
 
-    def __init__(self, emit, hide_text=False):
+    def __init__(self, emit, hide_text=False, favorited_hashes=None):
         super().__init__(convert_charrefs=True)
         self.emit = emit
         self.hide_text = hide_text
+        self.favorited_hashes = favorited_hashes
+        self.image_index = 0
         self.blocked = []
         self.stack = []
         self.title_removed = False
@@ -2291,11 +2576,21 @@ class InlineArchiveParser(HTMLParser):
         output_tag = 'h2' if tag == 'h1' else tag
         values = {key:value or '' for key,value in attrs}
         output = {}
+        img_fav = None
         if tag == 'img':
             source = values.get('src','')
             if not re.fullmatch(r'data:image/(?:png|jpe?g|gif|webp|avif);base64,[A-Za-z0-9+/=\s]+',source,re.I):
                 return
             output.update(src=source,alt=values.get('alt',''),loading='lazy')
+            if self.favorited_hashes is not None:
+                decoded = decode_data_image(source)
+                if decoded is not None:
+                    idx = self.image_index
+                    self.image_index += 1
+                    sha = decoded[3]
+                    output['data-img-idx'] = str(idx)
+                    output['data-img-hash'] = sha
+                    img_fav = (idx, sha, sha in self.favorited_hashes)
         if tag == 'a':
             href = values.get('href','')
             if href.startswith('#'):
@@ -2319,7 +2614,16 @@ class InlineArchiveParser(HTMLParser):
             if len(value)<=4 and value.isascii() and value.isdecimal() and 0 < int(value) <= 1000:
                 output[key] = value
         attributes = ''.join(' '+key+'="'+html.escape(value,quote=True)+'"' for key,value in output.items())
-        self.emit('<'+output_tag+attributes+'>')
+        if img_fav is not None:
+            idx, sha, is_fav = img_fav
+            label = '取消收藏' if is_fav else '收藏图片'
+            self.emit('<span class="img-fav-wrap"><img'+attributes+'>'
+                      '<button type="button" class="img-fav-btn'+(' is-fav' if is_fav else '')+'"'
+                      ' data-img-idx="'+str(idx)+'" data-img-hash="'+sha+'"'
+                      ' aria-label="'+label+'" title="'+label+'" aria-pressed="'+('true' if is_fav else 'false')+'">'
+                      +('★' if is_fav else '☆')+'</button></span>')
+        else:
+            self.emit('<'+output_tag+attributes+'>')
         if tag not in VOID:
             self.stack.append((tag,output_tag,is_meta))
             self.meta_depth += int(is_meta)
@@ -2358,9 +2662,9 @@ class InlineArchiveParser(HTMLParser):
             self.emit('</'+tag+'>')
 
 
-def stream_archive(src, emit, max_pending=64*1024*1024, hide_text=False):
+def stream_archive(src, emit, max_pending=64*1024*1024, hide_text=False, favorited_hashes=None):
     decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
-    parser = InlineArchiveParser(emit, hide_text)
+    parser = InlineArchiveParser(emit, hide_text, favorited_hashes=favorited_hashes)
     while chunk := src.read(128*1024):
         parser.feed(decoder.decode(chunk))
         if len(parser.rawdata)>max_pending:
@@ -2375,35 +2679,52 @@ def post_usage(info):
     return '<p class="muted" id="post-usage">此帖磁盘占用：'+format_bytes(allocated)+' · 文件大小：'+format_bytes(size)+'</p>'
 
 
-def render_post_controls(config,prefix,row,manifest,dead,csrf,state,info):
+def render_post_controls(config,prefix,row,manifest,dead,csrf,state,info,*,hide_text=False):
     url = prefix+'/post/'+str(row['id'])
+    api_post = prefix+'/api/post/'+str(row['id'])
     source = original_post_url(config,row,manifest)
-    content = ('<p><a href="'+prefix+'/">返回列表</a></p><h1>'+html.escape(row['title'])+'</h1>'
-               '<div class="post-actions"><a rel="noreferrer" target="_blank" href="'+html.escape(source,quote=True)+'">原帖</a>'
+    top = ('<div class="post-top"><a class="back-link" href="'+prefix+'/">← 返回列表</a>'
+           '<div class="post-top-actions">'
+           '<button type="button" id="fav-all-btn" class="fav-all-btn" data-url="'+api_post+'/favorites/all"'
+           ' data-toggle-url="'+api_post+'/favorites/toggle" data-csrf="'+csrf+'">☆ 收藏全部</button>'
+           '<button type="button" id="quick-delete-btn" class="danger-link" data-delete-url="'+api_post+'/delete"'
+           ' data-back-url="'+prefix+'/" data-csrf="'+csrf+'" data-fallback="'+url+'/delete">删除</button>'
+           '</div></div><h1>'+html.escape(row['title'])+'</h1>')
+    details = ('<div class="post-actions"><a rel="noreferrer" target="_blank" href="'+html.escape(source,quote=True)+'">原帖</a>'
                '<a href="'+url+'?download=1">下载单文件存档</a><a class="danger" href="'+url+'/delete">删除本地存档</a></div>'+post_usage(info))
     def retry_form(route,label):
-        return ('<form method="post" action="'+prefix+'/api/post/'+str(row['id'])+route+'">'
+        return ('<form method="post" action="'+api_post+route+'">'
                 '<input type="hidden" name="csrf" value="'+csrf+'">'
                 '<button id="crawl-button" type="submit"'+(' disabled' if state['running'] else '')+'>'+label+'</button></form>')
+    summary_badge = ''
     if dead:
-        return content+'<p>原帖已失效，不再重试。已有存档继续保留。</p>'
-    if manifest is None:
-        content += '<p>此旧存档尚未建立图片清单。</p>'+retry_form('/rescan-images','重扫原帖并补图')
-        content += '<p class="muted">首次会下载候选图片比对；保留原正文和已有图片，新增图片追加到末尾。</p>'
+        details += '<p>原帖已失效，不再重试。已有存档继续保留。</p>'
+    elif manifest is None:
+        details += '<p>此旧存档尚未建立图片清单。</p>'+retry_form('/rescan-images','重扫原帖并补图')
+        details += '<p class="muted">首次会下载候选图片比对；保留原正文和已有图片，新增图片追加到末尾。</p>'
     else:
         failed = len(manifest['failures'])
-        if manifest.get('legacy'):
-            content += '<p>重扫候选图片 '+str(failed)+'/'+str(manifest['total'])+' 尚未完成</p>'
-        else:
-            content += '<p>原帖 '+str(failed)+'/'+str(manifest['total'])+' 张图片下载失败</p>'
         if failed:
-            content += retry_form('/retry-images','重试失败图片')+'<p class="muted">仅补齐首次存档失败图片，保留原正文。</p>'
+            summary_badge = ' · '+str(failed)+' 张缺图'
+        if manifest.get('legacy'):
+            details += '<p>重扫候选图片 '+str(failed)+'/'+str(manifest['total'])+' 尚未完成</p>'
         else:
-            content += '<button id="crawl-button" hidden'+(' disabled' if state['running'] else '')+'>检查中</button>'
-    return content+'<p id="crawl-status" class="muted" role="status">'+html.escape(state['message'])+'</p>'
+            details += '<p>原帖 '+str(failed)+'/'+str(manifest['total'])+' 张图片下载失败</p>'
+        if failed:
+            details += retry_form('/retry-images','重试失败图片')+'<p class="muted">仅补齐首次存档失败图片，保留原正文。</p>'
+        else:
+            details += '<button id="crawl-button" hidden'+(' disabled' if state['running'] else '')+'>检查中</button>'
+    if not dead:
+        details += '<p id="crawl-status" class="muted" role="status">'+html.escape(state['message'])+'</p>'
+    if hide_text:
+        details += '<p class="muted" id="text-hidden-note">正文文字已隐藏，仅显示图片。可在首页「设置 → 阅读」中切换。</p>'
+    undo_bar = ('<div id="undo-delete-bar" class="undo-bar" role="status" hidden>'
+                '<span id="undo-delete-msg"></span><button type="button" id="undo-delete-btn">撤销</button></div>'
+                '<div id="post-toast" class="post-toast" role="status" hidden></div>')
+    return top+'<details class="post-info"><summary>帖子信息与工具'+summary_badge+'</summary><div class="post-info-body">'+details+'</div></details>'+undo_bar
 
 
-def make_web_server(config: Config, *, handler_only=False, session_csrf=None, shared_disks=None, shared_manual=None, hide_text=False):
+def make_web_server(config: Config, *, handler_only=False, session_csrf=None, shared_disks=None, shared_manual=None, hide_text=False, shared_favorites=None, site_id=0, site_name=''):
     prefix = normalize_base_path(config.web_base_path)
     token = ''
     if config.web_token_file:
@@ -2415,6 +2736,15 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
     csrf_token = session_csrf or secrets.token_urlsafe(32)
     manual = shared_manual or ManualCrawl(config)
     disks = shared_disks or DiskStats(config)
+    fav_holder = [shared_favorites]
+    def get_favorites(create=True):
+        if fav_holder[0] is not None:
+            return fav_holder[0]
+        fav_db = config.db_path.parent / 'favorites.sqlite3'
+        if not create and not fav_db.is_file():
+            return None
+        fav_holder[0] = FavoriteStore(fav_db, config.db_path.parent / 'favorites')
+        return fav_holder[0]
     cache_lock = threading.Lock()
     cached_state = [0.0, {}]
 
@@ -2443,11 +2773,11 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
 
         def send_inline(self,src,title,controls,archive_id):
             marker = b'<!--reader-content-->'
-            if hide_text:
-                controls += '<p class="muted" id="text-hidden-note">正文文字已隐藏，仅显示图片。可在首页「设置 → 阅读」中切换。</p>'
             body_class = 'post-body text-hidden' if hide_text else 'post-body'
             page = shell(title,controls+'<section class="'+body_class+'"><!--reader-content--></section>',web=True,base_path=prefix)
             before,after = page.rsplit(marker,1)
+            fav = get_favorites(create=False)
+            favorited = fav.hashes() if fav is not None else set()
             self.close_connection = True
             self.send_headers(extra={'Connection':'close','X-Archive-View':'inline'})
             if self.command == 'HEAD':
@@ -2456,7 +2786,8 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
             try:
                 self.wfile.write(before)
                 stream_archive(src,lambda text:self.wfile.write(text.encode('utf-8')),
-                               max_pending=config.max_image_bytes*4//3+2*1024*1024,hide_text=hide_text)
+                               max_pending=config.max_image_bytes*4//3+2*1024*1024,hide_text=hide_text,
+                               favorited_hashes=favorited)
                 self.wfile.write(after)
             except (BrokenPipeError,ConnectionResetError):
                 LOG.debug('reader_disconnected archive_id=%s',archive_id)
@@ -2509,9 +2840,13 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
             repair_match = re.fullmatch(re.escape(prefix)+r'/api/post/(\d+)/retry-images',self.path)
             delete_match = re.fullmatch(re.escape(prefix)+r'/api/post/(\d+)/delete',self.path)
             legacy_match = re.fullmatch(re.escape(prefix)+r'/api/post/(\d+)/rescan-images',self.path)
+            fav_toggle_match = re.fullmatch(re.escape(prefix)+r'/api/post/(\d+)/favorites/toggle',self.path)
+            fav_all_match = re.fullmatch(re.escape(prefix)+r'/api/post/(\d+)/favorites/all',self.path)
+            fav_delete_match = self.path == prefix+'/api/favorites/delete'
             failed_match = re.fullmatch(re.escape(prefix)+r'/api/failures/post/(\d+)/retry',self.path)
             retry_all = self.path == prefix+'/api/failures/retry-all'
-            if self.path != prefix+'/api/crawl' and not repair_match and not failed_match and not retry_all and not legacy_match and not delete_match:
+            if (self.path != prefix+'/api/crawl' and not repair_match and not failed_match and not retry_all
+                    and not legacy_match and not delete_match and not fav_toggle_match and not fav_all_match and not fav_delete_match):
                 return self.send_data(b'Not found', 'text/plain', 404)
             origin = self.headers.get('Origin')
             try:
@@ -2536,13 +2871,80 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
                 values = parse_qs(body.decode('ascii'), keep_blank_values=True)
             except (OSError, UnicodeError, ValueError):
                 return self.send_data(b'Invalid form', 'text/plain', 400)
-            expected_fields = {'csrf','confirm'} if delete_match else {'csrf'}
-            if (len(body) != length or set(values) != expected_fields or len(values['csrf']) != 1 or
+            keys = set(values)
+            if fav_toggle_match:
+                valid_fields = 'csrf' in keys and 'index' in keys and keys <= {'csrf','index','hash'}
+            elif fav_delete_match:
+                valid_fields = keys == {'csrf','id'}
+            elif delete_match:
+                valid_fields = keys == {'csrf','confirm'}
+            else:
+                valid_fields = keys == {'csrf'}
+            if (len(body) != length or not valid_fields or len(values['csrf']) != 1 or
                     not hmac.compare_digest(values['csrf'][0].encode('utf-8'), csrf_token.encode())):
                 return self.send_data(b'Invalid CSRF token', 'text/plain', 403)
             if delete_match and values.get('confirm') != ['delete']:
                 return self.send_data(b'Explicit delete confirmation required','text/plain',400)
             try:
+                if fav_delete_match:
+                    try:
+                        fav_id = int(values['id'][0])
+                    except ValueError:
+                        return self.send_data(json.dumps({'error':'无效的收藏 ID'},ensure_ascii=False).encode(),'application/json; charset=utf-8',400)
+                    fav = get_favorites(create=True)
+                    removed = fav.remove_by_id(fav_id)
+                    return self.send_data(json.dumps({'ok':True,'removed':removed,'count':fav.count()},ensure_ascii=False).encode(),'application/json; charset=utf-8',200)
+                if fav_toggle_match or fav_all_match:
+                    archive_id = int((fav_toggle_match or fav_all_match)[1])
+                    with readonly_db(config) as db:
+                        row = db.execute('SELECT * FROM archives WHERE id=?',(archive_id,)).fetchone()
+                        deleted = archive_deleted(db,archive_id) if row else False
+                    if deleted:
+                        return self.send_data(json.dumps({'error':'此存档已删除'},ensure_ascii=False).encode(),'application/json; charset=utf-8',410)
+                    if not row:
+                        return self.send_data(json.dumps({'error':'存档不存在'},ensure_ascii=False).encode(),'application/json; charset=utf-8',404)
+                    fav = get_favorites(create=True)
+                    max_pending = config.max_image_bytes*4//3+2*1024*1024
+                    if fav_toggle_match:
+                        try:
+                            img_idx = int(values['index'][0])
+                            if img_idx < 0:
+                                raise ValueError()
+                        except ValueError:
+                            return self.send_data(json.dumps({'error':'无效的图片索引'},ensure_ascii=False).encode(),'application/json; charset=utf-8',400)
+                        req_hash = values.get('hash',[''])[0].strip().lower()
+                        if req_hash and fav.has(req_hash):
+                            fav.remove_by_hash(req_hash)
+                            return self.send_data(json.dumps({'ok':True,'favorited':False,'sha256':req_hash,'count':fav.count()},ensure_ascii=False).encode(),'application/json; charset=utf-8',200)
+                        try:
+                            with open_archive_file(config, row) as src:
+                                found = extract_archive_images(src, target_index=img_idx, max_pending=max_pending)
+                        except FileNotFoundError:
+                            return self.send_data(json.dumps({'error':'本地存档文件不存在'},ensure_ascii=False).encode(),'application/json; charset=utf-8',404)
+                        if not found:
+                            return self.send_data(json.dumps({'error':'未找到对应图片'},ensure_ascii=False).encode(),'application/json; charset=utf-8',404)
+                        idx, mime, ext, raw_bytes, sha = found[0]
+                        if fav.has(sha):
+                            fav.remove_by_hash(sha)
+                            return self.send_data(json.dumps({'ok':True,'favorited':False,'sha256':sha,'count':fav.count()},ensure_ascii=False).encode(),'application/json; charset=utf-8',200)
+                        fav_id, _, sha = fav.add(raw_bytes, mime, ext, sha256=sha, site_id=site_id, site_name=site_name, archive_id=archive_id, post_title=row['title'], image_index=idx)
+                        disks.refresh()
+                        return self.send_data(json.dumps({'ok':True,'favorited':True,'sha256':sha,'id':fav_id,'count':fav.count()},ensure_ascii=False).encode(),'application/json; charset=utf-8',200)
+                    try:
+                        with open_archive_file(config, row) as src:
+                            images = extract_archive_images(src, max_pending=max_pending)
+                    except FileNotFoundError:
+                        return self.send_data(json.dumps({'error':'本地存档文件不存在'},ensure_ascii=False).encode(),'application/json; charset=utf-8',404)
+                    added = 0
+                    hashes = []
+                    for idx, mime, ext, raw_bytes, sha in images:
+                        _, is_new, digest = fav.add(raw_bytes, mime, ext, sha256=sha, site_id=site_id, site_name=site_name, archive_id=archive_id, post_title=row['title'], image_index=idx)
+                        if is_new:
+                            added += 1
+                        hashes.append(digest)
+                    if added:
+                        disks.refresh()
+                    return self.send_data(json.dumps({'ok':True,'added':added,'total_in_post':len(images),'hashes':hashes,'count':fav.count()},ensure_ascii=False).encode(),'application/json; charset=utf-8',200)
                 if delete_match:
                     return self.delete_post(int(delete_match[1]))
                 if failed_match or retry_all:
@@ -2623,8 +3025,31 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
                 return self.send_data(script.encode(), 'text/javascript; charset=utf-8', extra={'Service-Worker-Allowed':prefix+'/'})
             if path == '/app.js':
                 script = "if('serviceWorker' in navigator)navigator.serviceWorker.register("+json.dumps(prefix+'/sw.js')+",{scope:"+json.dumps(prefix+'/')+"}).catch(()=>{});"
-                script += "const status=document.getElementById('crawl-status');if(status){const button=document.getElementById('crawl-button');let busy=button.disabled;setInterval(async()=>{try{const r=await fetch("+json.dumps(prefix+'/api/crawl/state')+",{cache:'no-store'});if(!r.ok)return;const s=await r.json();status.textContent=s.message;button.disabled=s.running;if(busy&&!s.running){location.reload();}busy=s.running;}catch{}},3000);}"
+                script += "const status=document.getElementById('crawl-status');if(status){const button=document.getElementById('crawl-button');let busy=Boolean(button&&button.disabled);setInterval(async()=>{try{const r=await fetch("+json.dumps(prefix+'/api/crawl/state')+",{cache:'no-store'});if(!r.ok)return;const s=await r.json();status.textContent=s.message;if(button)button.disabled=s.running;if(busy&&!s.running){location.reload();}busy=s.running;}catch{}},3000);}"
                 script += "const dialog=document.getElementById('failures-dialog');document.getElementById('show-failures')?.addEventListener('click',()=>dialog.showModal());const disk=document.getElementById('disk-usage');if(disk){const refreshDisk=async()=>{try{const r=await fetch("+json.dumps(prefix+'/api/disk')+",{cache:'no-store'});if(!r.ok)return;const d=await r.json();if(d)disk.textContent='存档及状态磁盘占用：'+(d.bytes/1048576).toFixed(2)+' MiB'+(d.errors?'（统计不完整）':'');}catch{}};refreshDisk();setInterval(refreshDisk,60000);}"
+                script += (
+                    "(()=>{"
+                    "const toast=document.getElementById('post-toast');let toastTimer;"
+                    "function notify(t){if(!toast)return;toast.textContent=t;toast.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>toast.hidden=true,3000);}"
+                    "const delBtn=document.getElementById('quick-delete-btn'),bar=document.getElementById('undo-delete-bar'),msg=document.getElementById('undo-delete-msg'),undoBtn=document.getElementById('undo-delete-btn');"
+                    "if(delBtn&&bar&&msg&&undoBtn){"
+                    "const main=document.querySelector('main');let pending=false,timer=null,tick=null,left=5;"
+                    "const delBody=()=>new URLSearchParams({csrf:delBtn.dataset.csrf,confirm:'delete'}).toString();"
+                    "async function commitDelete(){if(!pending)return;pending=false;clearTimeout(timer);clearInterval(tick);bar.hidden=true;try{const r=await fetch(delBtn.dataset.deleteUrl,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:delBody()});if(r.ok||r.status===410){location.assign(delBtn.dataset.backUrl);return;}const t=await r.text();throw new Error(t||('删除失败（'+r.status+'）'));}catch(e){main?.classList.remove('is-deleting');delBtn.disabled=false;notify(e.message||'删除失败');}}"
+                    "delBtn.addEventListener('click',()=>{if(pending)return;pending=true;left=5;delBtn.disabled=true;main?.classList.add('is-deleting');msg.textContent='已删除此存档，'+left+' 秒内可撤销';bar.hidden=false;tick=setInterval(()=>{left--;if(left>0)msg.textContent='已删除此存档，'+left+' 秒内可撤销';},1000);timer=setTimeout(commitDelete,5000);});"
+                    "undoBtn.addEventListener('click',()=>{if(!pending)return;pending=false;clearTimeout(timer);clearInterval(tick);bar.hidden=true;main?.classList.remove('is-deleting');delBtn.disabled=false;notify('已撤销删除');});"
+                    "window.addEventListener('pagehide',()=>{if(!pending)return;pending=false;clearTimeout(timer);clearInterval(tick);try{navigator.sendBeacon(delBtn.dataset.deleteUrl,new Blob([delBody()],{type:'application/x-www-form-urlencoded'}));}catch{}});"
+                    "}"
+                    "const favAll=document.getElementById('fav-all-btn'),body=document.querySelector('.post-body');"
+                    "function syncFavAll(){if(!favAll)return;const btns=Array.from(document.querySelectorAll('.img-fav-btn'));if(!btns.length){favAll.hidden=true;return;}favAll.hidden=false;const all=btns.every(b=>b.classList.contains('is-fav'));favAll.classList.toggle('is-all',all);favAll.textContent=all?('★ 已收藏全部 ('+btns.length+')'):('☆ 收藏全部 ('+btns.length+')');}"
+                    "function markHash(hash,on){document.querySelectorAll('.img-fav-btn').forEach(b=>{if(b.dataset.imgHash===hash){b.classList.toggle('is-fav',on);b.textContent=on?'★':'☆';b.setAttribute('aria-pressed',on?'true':'false');const l=on?'取消收藏':'收藏图片';b.setAttribute('aria-label',l);b.title=l;}});syncFavAll();}"
+                    "if(favAll&&body){"
+                    "syncFavAll();"
+                    "body.addEventListener('click',async e=>{const btn=e.target.closest?.('.img-fav-btn');if(!btn||btn.disabled)return;btn.disabled=true;try{const r=await fetch(favAll.dataset.toggleUrl,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},body:new URLSearchParams({csrf:favAll.dataset.csrf,index:btn.dataset.imgIdx,hash:btn.dataset.imgHash||''}).toString()});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||'操作失败');markHash(d.sha256||btn.dataset.imgHash,Boolean(d.favorited));notify(d.favorited?'已收藏图片':'已取消收藏');}catch(err){notify(err.message||'收藏失败');}finally{btn.disabled=false;}});"
+                    "favAll.addEventListener('click',async()=>{if(favAll.disabled)return;favAll.disabled=true;try{const r=await fetch(favAll.dataset.url,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},body:new URLSearchParams({csrf:favAll.dataset.csrf}).toString()});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||'收藏失败');(d.hashes||[]).forEach(h=>markHash(h,true));notify(d.added?('已收藏本帖全部 '+d.total_in_post+' 张图片'):'本帖图片均已收藏');}catch(err){notify(err.message||'收藏失败');}finally{favAll.disabled=false;}});"
+                    "}"
+                    "})();"
+                )
                 return self.send_data(script.encode(), 'text/javascript')
             if path == '/offline':
                 return self.send_data(shell('离线阅读', '<h1>当前处于离线状态</h1><p>请打开已下载的 HTML 存档继续阅读。</p>'))
@@ -2634,6 +3059,35 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
                 with readonly_db(config) as db:
                     items = failure_items(db,config)
                 return self.send_data(json.dumps(items,ensure_ascii=False).encode(),'application/json')
+            if path == '/api/favorites':
+                fav = get_favorites(create=False)
+                if fav is None:
+                    return self.send_data(json.dumps({'count':0,'items':[]}).encode(),'application/json; charset=utf-8')
+                q = parse_qs(parts.query)
+                try:
+                    page = max(1, int(q.get('page',['1'])[0]))
+                    size = int(q.get('size',['60'])[0])
+                    if size not in {20, 40, 60, 100}:
+                        raise ValueError()
+                except ValueError:
+                    return self.send_data(b'Invalid pagination','text/plain',400)
+                total, rows = fav.list_items(page, size)
+                items = [dict(r, image_url=prefix+'/api/favorites/'+str(r['id'])+'/image',
+                              post_url=(prefix+'/post/'+str(r['archive_id'])) if r['archive_id'] else '') for r in rows]
+                return self.send_data(json.dumps({'count':total,'items':items},ensure_ascii=False).encode(),'application/json; charset=utf-8')
+            fav_img_match = re.fullmatch(r'/api/favorites/(\d+)/image', path)
+            if fav_img_match:
+                fav = get_favorites(create=False)
+                opened = fav.open_image(int(fav_img_match[1])) if fav is not None else None
+                if not opened:
+                    return self.send_data(b'Not found','text/plain',404)
+                fav_row, img_src = opened
+                with img_src:
+                    length = os.fstat(img_src.fileno()).st_size
+                    self.send_headers(200, fav_row['mime'], length, {'Cache-Control':'private, max-age=86400'})
+                    if self.command != 'HEAD':
+                        shutil.copyfileobj(img_src, self.wfile, length=128*1024)
+                return
             if path == '/api/disk':
                 return self.send_data(json.dumps(disks.snapshot()).encode(),'application/json')
             if path == '/api/debug/state':
@@ -2713,7 +3167,7 @@ def make_web_server(config: Config, *, handler_only=False, session_csrf=None, sh
                         options = parse_qs(parts.query)
                         if options.get('download') != ['1'] and options.get('raw') != ['1']:
                             state = crawl_status(config)
-                            content = render_post_controls(config,prefix,row,manifest,dead,csrf_token,state,os.fstat(src.fileno()))
+                            content = render_post_controls(config,prefix,row,manifest,dead,csrf_token,state,os.fstat(src.fileno()),hide_text=hide_text)
                             return self.send_inline(src,row['title'],content,archive_id)
                         disposition = 'attachment' if options.get('download') == ['1'] else 'inline'
                         first = src.read(65536) if disposition == 'inline' else b''
@@ -2875,6 +3329,7 @@ class Hub:
             db.execute('BEGIN IMMEDIATE')
             if 'disk_limit_bytes' not in {row['name'] for row in db.execute('PRAGMA table_info(sites)')}:
                 db.execute('ALTER TABLE sites ADD COLUMN disk_limit_bytes INTEGER NOT NULL DEFAULT 0')
+        self.favorites = FavoriteStore(self.path, self.path.parent/'favorites')
         os.chmod(self.path,0o600)
         if not self.initialized():
             try:
@@ -3334,15 +3789,15 @@ def run_sites_once(config):
 HUB_STYLE = r'''
 :root{--bg:#f6f7f9;--card:#fff;--line:#e6e9ed;--ink:#202b39;--muted:#75808e;--accent:#236750;--soft:#e9f3ee;--red:#b24646}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}button,input,select{font:inherit}button{cursor:pointer;border:1px solid var(--line);background:white;border-radius:8px;padding:8px 14px;color:var(--ink)}button:hover{background:#f3f5f7}button.primary{background:var(--accent);border-color:var(--accent);color:white}button.danger{color:var(--red)}button.quiet{border:0;background:none;color:var(--muted)}button:focus-visible,a:focus-visible{outline:3px solid #8db8ab;outline-offset:2px}input,select{width:100%;border:1px solid #dce1e7;border-radius:8px;padding:10px 12px;background:white;color:var(--ink)}input:focus,select:focus{outline:2px solid #b4d6c7;border-color:var(--accent)}label{display:block;font-weight:550;margin-bottom:7px}h1,h2,h3,p{margin-top:0}h1{font-size:27px;letter-spacing:-.6px;margin-bottom:7px}h2{font-size:21px;margin:0}h3{font-size:16px;margin:0}a{color:var(--accent);text-decoration:none}.muted{color:var(--muted)}.small{font-size:12px}.row{display:flex;align-items:center;gap:12px}.between{justify-content:space-between}.stack{display:grid;gap:18px}.hidden,[hidden]{display:none!important}.brand{font-weight:700;letter-spacing:-.3px;font-size:18px}.mark{display:inline-grid;place-items:center;background:var(--accent);color:white;width:29px;height:29px;border-radius:8px;margin-right:9px}.shell{max-width:1160px;margin:auto;padding:0 32px}.top{height:86px;border-bottom:1px solid var(--line)}.tag{font-size:11px;padding:2px 8px;border-radius:5px;background:#edf0f4;color:var(--muted);font-weight:400}.intro{padding:39px 0 23px}.stats{display:grid;grid-template-columns:repeat(4,1fr);background:white;border:1px solid var(--line);border-radius:12px;margin-bottom:26px}.stat{padding:22px 25px;border-right:1px solid var(--line)}.stat:last-child{border:0}.number{font-size:26px;letter-spacing:-.5px;font-weight:600}.toolbar{margin-bottom:15px;flex-wrap:wrap}.toolbar select{width:auto;min-width:140px;padding:8px 12px}.toolbar input{width:235px;padding:8px 12px}.table-wrap{background:white;border:1px solid var(--line);border-radius:12px;overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap}th{text-align:left;font-size:12px;font-weight:500;color:var(--muted);background:#fafbfc}td,th{padding:16px 21px;border-bottom:1px solid var(--line)}tr:last-child td{border-bottom:0}.post-title{font-weight:550;color:var(--ink)}.status{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--accent)}.status:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.status.off{color:var(--muted)}.status.busy{color:#a6782b}.pagination{padding:18px 0}.footer{border-top:1px solid var(--line);margin-top:38px;padding:18px 0;color:var(--muted);font-size:12px}.auth{min-height:calc(100vh - 58px);display:grid;place-items:center;padding:40px 20px}.auth-box{width:430px;max-width:100%}.auth-card{background:white;border:1px solid var(--line);border-radius:16px;padding:35px;box-shadow:0 12px 45px #25304706;margin-top:27px}.auth-card h1{font-size:25px}.field{margin:18px 0}.help{font-size:12px;color:var(--muted);margin:6px 0 0}.full{width:100%}.error{color:var(--red);font-size:12px;min-height:18px}.auth-foot{text-align:center;color:var(--muted);font-size:12px;margin:20px 0}dialog{border:1px solid var(--line);border-radius:16px;padding:0;box-shadow:0 25px 90px #16233425;color:var(--ink);width:850px;max-width:calc(100vw - 32px);max-height:90vh}dialog::backdrop{background:#17242f66;backdrop-filter:blur(3px)}.dialog-head{padding:24px 28px 18px;border-bottom:1px solid var(--line)}.tabs{display:flex;gap:22px;padding:0 28px;border-bottom:1px solid var(--line)}.tabs button{border:0;border-radius:0;padding:14px 0;color:var(--muted);background:none;border-bottom:2px solid transparent}.tabs button.active{color:var(--accent);border-bottom-color:var(--accent)}.dialog-content{padding:25px 28px;max-height:65vh;overflow:auto}.site{border:1px solid var(--line);border-radius:10px;padding:18px;margin-top:14px}.site-name{font-weight:650}.site-url{font-size:12px;color:var(--muted);overflow-wrap:anywhere;margin:3px 0 13px}.site-meta{display:flex;gap:20px;font-size:12px;color:var(--muted);flex-wrap:wrap}.site-actions{display:flex;flex-wrap:wrap;gap:5px;margin-top:15px}.site-actions button{font-size:12px;padding:5px 11px}.notice{background:#f4f7f6;border:1px solid #e3ebe6;border-radius:8px;padding:12px 15px;font-size:12px;color:#52685c}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 20px}.form-grid .wide{grid-column:1/-1}.editor-actions{border-top:1px solid var(--line);padding-top:18px;margin-top:24px}.cookie-row{display:flex;gap:8px}.cookie-row input{min-width:0}.switch-label{display:flex;align-items:center;gap:9px;font-weight:400}.switch-label input{width:auto;accent-color:var(--accent)}.confirm{width:430px}.toast{position:fixed;bottom:30px;left:50%;transform:translateX(-50%);background:#233e33;color:white;border-radius:9px;padding:12px 22px;z-index:5;box-shadow:0 5px 25px #0002}.proto-nav{font-size:12px;text-align:center;padding:15px;color:var(--muted)}.proto-nav a{margin:0 8px}.demo-note{font-size:12px;color:var(--muted);margin-bottom:16px}.empty{text-align:center;padding:40px;color:var(--muted)}@media(max-width:700px){.shell{padding:0 18px}.top{height:72px}.stats{grid-template-columns:1fr 1fr}.stat{padding:15px 18px}.stat:nth-child(2){border-right:0}.stat:nth-child(-n+2){border-bottom:1px solid var(--line)}.intro{padding-top:26px}.intro.row{align-items:flex-start}.intro h1{font-size:23px}.intro .muted{font-size:12px}.toolbar input{flex:1;width:140px}.dialog-content{padding:20px}.dialog-head{padding:20px}.tabs{padding:0 20px}.form-grid{grid-template-columns:1fr}.form-grid .wide{grid-column:auto}.auth-card{padding:27px}.top .tag{display:none}.site-meta{gap:10px}.intro>button{white-space:nowrap}td,th{padding:13px 16px}}
 
-button:disabled{cursor:default;opacity:.5}a.post-title:hover{text-decoration:underline}.stats .number{font-variant-numeric:tabular-nums}.site-actions{flex-wrap:wrap}.site-next{overflow-wrap:anywhere}.failure-link{white-space:normal;overflow-wrap:anywhere}.stats .number .small{font-weight:400}.dialog-content .table-wrap td{white-space:normal}.dialog-content .table-wrap{margin-top:16px}#runStatus{min-height:20px}.post-title{overflow-wrap:anywhere}@media(max-width:700px){.toolbar>.row{flex-wrap:wrap}.toolbar input{min-width:130px}#runStatus{line-height:1.7}}'''
+button:disabled{cursor:default;opacity:.5}a.post-title:hover{text-decoration:underline}.stats .number{font-variant-numeric:tabular-nums}.site-actions{flex-wrap:wrap}.site-next{overflow-wrap:anywhere}.failure-link{white-space:normal;overflow-wrap:anywhere}.stats .number .small{font-weight:400}.dialog-content .table-wrap td{white-space:normal}.dialog-content .table-wrap{margin-top:16px}#runStatus{min-height:20px}.post-title{overflow-wrap:anywhere}.favorites-dialog{width:1080px}.fav-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:16px}.fav-card{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#fff;display:flex;flex-direction:column}.fav-thumb-wrap{position:relative;aspect-ratio:4/3;background:#f2f4f7;overflow:hidden;cursor:pointer}.fav-thumb-wrap img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .2s}.fav-thumb-wrap:hover img{transform:scale(1.03)}.fav-card-remove{position:absolute;top:8px;right:8px;width:30px;height:30px;border-radius:50%;border:0;background:rgba(24,34,29,.78);color:#f6c445;padding:0;display:grid;place-items:center;font-size:15px}.fav-card-remove:hover{background:rgba(24,34,29,.92)}.fav-card-meta{padding:10px 12px;font-size:12px;display:grid;gap:3px}.fav-card-title{color:var(--ink);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fav-lightbox{width:auto;max-width:94vw;max-height:92vh;background:#141a1e;color:#fff;border:0}.fav-lightbox .dialog-head{border-bottom-color:#2a333a;padding:14px 20px}.fav-lightbox .dialog-head button{color:#fff}.fav-lightbox-body{padding:14px 20px 20px;text-align:center}.fav-lightbox-body img{display:block;max-width:88vw;max-height:74vh;margin:0 auto;object-fit:contain;border-radius:4px}@media(max-width:700px){.toolbar>.row{flex-wrap:wrap}.toolbar input{min-width:130px}#runStatus{line-height:1.7}.fav-grid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}}'''
 
 HUB_BODY = r'''
 <section id="setup" class="auth"><div class="auth-box"><div class="brand"><span class="mark">▤</span>存档</div><div class="auth-card"><span class="tag">首次使用</span><h1 style="margin-top:15px">创建你的管理员账户</h1><p class="muted">设置登录凭据，开始管理你的论坛存档。</p><form id="setupForm"><div class="field"><label for="setupToken">Setup Token</label><input id="setupToken" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="粘贴服务器上的一次性令牌" required><p class="help">从服务器的 setup-token.txt 文件获取。</p></div><div class="field"><label for="setupUser">用户名</label><input id="setupUser" autocomplete="username" placeholder="设置用户名" minlength="3" maxlength="40" required></div><div class="field"><label for="setupPass">密码</label><input id="setupPass" type="password" autocomplete="new-password" minlength="12" placeholder="至少 12 个字符" required></div><div class="field"><label for="setupConfirm">确认密码</label><input id="setupConfirm" type="password" autocomplete="new-password" required placeholder="再次输入密码"></div><div id="setupError" class="error" aria-live="polite"></div><button class="primary full">创建账户并进入</button></form><p class="help" style="margin-top:16px">管理员创建完成后，此初始化入口将关闭。</p></div><p class="auth-foot">令牌仅用于首次初始化，创建账户后自动失效。</p></div></section>
 <section id="login" class="auth" hidden><div class="auth-box"><div class="brand"><span class="mark">▤</span>存档</div><div class="auth-card"><h1>欢迎回来</h1><p class="muted">登录以查看存档和管理网站。</p><form id="loginForm"><div class="field"><label for="loginUser">用户名</label><input id="loginUser" autocomplete="username" required placeholder="你的用户名"></div><div class="field"><label for="loginPass">密码</label><input id="loginPass" type="password" autocomplete="current-password" required placeholder="输入密码"></div><div id="loginError" class="error" aria-live="polite"></div><button class="primary full">登录</button></form></div></div></section>
-<main id="home" hidden><div class="shell"><header class="top row between"><div class="row"><div class="brand"><span class="mark">▤</span>存档</div></div><div class="row"><button id="openSettings">⚙ 设置</button><button class="quiet" id="logout">退出</button></div></header><section class="intro row between"><div><h1>你的存档</h1><p class="muted" style="margin:0">值得保存的内容，留在自己的空间里。</p></div><button class="primary" id="crawlAll">抓取全部</button></section><p id="runStatus" class="muted small" role="status"></p><p id="pageError" class="error" role="alert"></p><section class="stats"><div class="stat"><div class="muted small">已存档帖子</div><div class="number" id="archiveCount">—</div></div><div class="stat"><div class="muted small">磁盘占用</div><div class="number" id="diskCount">—</div></div><div class="stat"><div class="muted small">监控网站</div><div class="number" id="siteCount">—</div></div><div class="stat"><div class="muted small">待处理失败</div><button class="quiet number" style="padding:0;color:#a6782b" id="failed">— <span style="font-size:12px;font-weight:400">查看 →</span></button></div></section><div class="row between toolbar"><div class="row"><select id="filter" aria-label="筛选网站"><option value="">全部网站</option></select><input id="search" type="search" placeholder="搜索帖子标题" aria-label="搜索帖子标题"></div><div class="row"><span class="muted small">每页</span><select id="pageSize" aria-label="每页数量" style="min-width:70px"><option>20</option><option>50</option><option>100</option></select></div></div><div class="table-wrap"><table><thead><tr><th>帖子标题</th><th>来源网站</th><th><button class="quiet" id="sort" style="font-size:12px;padding:0">发帖时间 ↓</button></th><th>文件大小</th></tr></thead><tbody id="posts"></tbody></table></div><div class="row between pagination"><span class="muted small" id="shown"></span><div class="row"><button id="previousPage" disabled>上一页</button><span class="small" id="pageNumber">1 / 1</span><button id="nextPage" disabled>下一页</button></div></div><footer class="footer row between"><span>存档</span><button class="quiet small" id="openAbout">关于</button></footer></div></main>
+<main id="home" hidden><div class="shell"><header class="top row between"><div class="row"><div class="brand"><span class="mark">▤</span>存档</div></div><div class="row"><button id="openFavorites">★ 收藏图片 <span id="favCountBadge" class="tag">0</span></button><button id="openSettings">⚙ 设置</button><button class="quiet" id="logout">退出</button></div></header><section class="intro row between"><div><h1>你的存档</h1><p class="muted" style="margin:0">值得保存的内容，留在自己的空间里。</p></div><button class="primary" id="crawlAll">抓取全部</button></section><p id="runStatus" class="muted small" role="status"></p><p id="pageError" class="error" role="alert"></p><section class="stats"><div class="stat"><div class="muted small">已存档帖子</div><div class="number" id="archiveCount">—</div></div><div class="stat"><div class="muted small">磁盘占用</div><div class="number" id="diskCount">—</div></div><div class="stat"><div class="muted small">监控网站</div><div class="number" id="siteCount">—</div></div><div class="stat"><div class="muted small">待处理失败</div><button class="quiet number" style="padding:0;color:#a6782b" id="failed">— <span style="font-size:12px;font-weight:400">查看 →</span></button></div></section><div class="row between toolbar"><div class="row"><select id="filter" aria-label="筛选网站"><option value="">全部网站</option></select><input id="search" type="search" placeholder="搜索帖子标题" aria-label="搜索帖子标题"></div><div class="row"><span class="muted small">每页</span><select id="pageSize" aria-label="每页数量" style="min-width:70px"><option>20</option><option>50</option><option>100</option></select></div></div><div class="table-wrap"><table><thead><tr><th>帖子标题</th><th>来源网站</th><th><button class="quiet" id="sort" style="font-size:12px;padding:0">发帖时间 ↓</button></th><th>文件大小</th></tr></thead><tbody id="posts"></tbody></table></div><div class="row between pagination"><span class="muted small" id="shown"></span><div class="row"><button id="previousPage" disabled>上一页</button><span class="small" id="pageNumber">1 / 1</span><button id="nextPage" disabled>下一页</button></div></div><footer class="footer row between"><span>存档</span><button class="quiet small" id="openAbout">关于</button></footer></div></main>
 
 <dialog id="settings" aria-labelledby="settingsTitle"><div class="dialog-head row between"><h2 id="settingsTitle">设置</h2><button class="quiet" id="closeSettings" aria-label="关闭设置">✕</button></div><nav class="tabs" aria-label="设置分类"><button data-tab="sites" class="active">网站管理</button><button data-tab="reading">阅读</button><button data-tab="account">账户</button><button data-tab="about">关于</button></nav><div class="dialog-content"><section id="sitesTab"><div id="siteList"><div class="row between"><div><h3>监控网站</h3><div class="muted small">独立的登录凭据与抓取计划。</div></div><button class="primary" id="addSite">＋ 添加网站</button></div><div id="sites"></div><p class="help" style="margin-top:18px">暂停或移除监控会保留存档。启用磁盘上限后，超额时会清理旧存档。</p></div><form id="siteForm" hidden><div class="row" style="margin-bottom:20px"><button type="button" class="quiet" id="backSites">← 返回</button><h3 id="editorTitle">添加网站</h3></div><div class="form-grid"><div class="field"><label for="siteName">网站名称</label><input id="siteName" required maxlength="60" placeholder="例如：摄影论坛"></div><div class="field"><label for="siteUrl">论坛 URL</label><input id="siteUrl" type="url" required placeholder="https://forum.example.com/"><p class="help">支持论坛首页或指定板块，只抓取精华帖。</p></div><div class="field wide"><label for="siteCookie">Cookie <span class="muted small">（可选）</span></label><div class="cookie-row"><input id="siteCookie" type="password" autocomplete="off" placeholder="无需登录可留空"><button type="button" id="showCookie" aria-label="显示Cookie">显示</button></div><p id="cookieHelp" class="help">仅用于此网站的请求；保存后不会回显。</p></div><div class="field"><label for="plan">抓取计划</label><select id="plan"><option value="interval">固定间隔</option><option value="daily">每天定时</option></select></div><div id="intervalFields" class="field"><label for="interval">每隔</label><div class="row"><input id="interval" type="number" value="6" min="1" max="525600" required><select id="unit" aria-label="间隔单位"><option value="hour">小时</option><option value="minute">分钟</option></select></div></div><div id="dailyFields" class="field" hidden><label for="dailyTime">每天开始时间</label><input id="dailyTime" type="time" value="03:00"><p class="help">时区：<span id="siteTimezone">服务器本地时区</span>。</p></div><div class="field"><label for="threshold">至少成功下载图片</label><div class="row"><input id="threshold" type="number" min="0" max="10000" value="5" required><span class="muted">张</span></div><p class="help">低于阈值永久跳过；不影响已有存档。</p></div><div class="field"><label for="siteDiskLimit">存档磁盘上限（GiB）</label><input id="siteDiskLimit" type="number" min="0" max="1048576" step="any" value="0" required><p class="help">0 表示不限额。超过上限时自动清理最旧的本地存档，保留抓取历史。</p></div><div class="field"><label>运行状态</label><label class="switch-label"><input id="enabled" type="checkbox" checked>启用此网站的自动抓取</label></div></div><div class="notice" id="urlNotice" hidden>仅在同一论坛换域名时修改 URL。若切换到另一个论坛，请添加新网站，避免混用抓取历史。</div><p class="error" id="siteError" aria-live="polite"></p><div class="editor-actions row between"><button type="button" id="cancelEdit">取消</button><button class="primary">保存网站</button></div></form></section><section id="readingTab" hidden><h3>阅读</h3><p class="muted small">对所有网站的帖子生效，只改变阅读页面的显示，不修改存档文件或下载内容。</p><div class="field"><label class="switch-label"><input id="hidePostText" type="checkbox">隐藏帖子正文文字，只显示图片</label><p class="help">修改后立即保存。</p></div><p class="error" id="readingError" aria-live="polite"></p></section><section id="accountTab" hidden><h3>管理员账户</h3><p class="muted small">修改密码后，其他设备上的登录将失效。</p><form id="accountForm" style="max-width:430px"><div class="field"><label for="accountName">用户名</label><input id="accountName" required minlength="3" autocomplete="username"></div><div class="field"><label for="currentPass">当前密码</label><input id="currentPass" type="password" required autocomplete="current-password"></div><div class="field"><label for="newPass">新密码</label><input id="newPass" type="password" minlength="12" required autocomplete="new-password" placeholder="至少 12 个字符"></div><div class="field"><label for="newConfirm">确认新密码</label><input id="newConfirm" type="password" required autocomplete="new-password"></div><p class="error" id="accountError" aria-live="polite"></p><button class="primary">更新账户</button></form></section><section id="aboutTab" hidden><h3>关于存档</h3><p style="margin-top:14px">保存 Discuz 论坛精华帖的主帖与图片，支持 GIF、离线阅读和增量补图。</p><p class="muted">内容来自你添加的论坛，版权归原作者及权利人所有。请在授权范围内保存和使用。</p><p class="muted small">常规抓取只保存首次快照，后续修改不会覆盖；手动补图只处理缺失图片。暂停或移除监控不会删除已有存档。阅读页面只使用本地文件。</p><p class="muted small">单脚本、Python 标准库；诊断信息可通过已登录的只读接口查看。</p><p class="small">作者：<a href="mailto:livingfree2023@outlook.com">livingfree2023@outlook.com</a></p></section></div></dialog>
-<dialog id="confirm" class="confirm" aria-labelledby="confirmTitle"><div class="dialog-head"><h2 id="confirmTitle">移除网站？</h2></div><div class="dialog-content"><p id="removeText"></p><div class="notice">已存档的帖子和抓取历史会保留。移除后不再自动监控此网站。</div><div class="row" style="justify-content:flex-end;margin-top:24px"><button id="cancelRemove">取消</button><button class="danger" id="doRemove">移除网站</button></div></div></dialog><dialog id="purgeDialog" class="confirm" aria-labelledby="purgeTitle"><div class="dialog-head"><h2 id="purgeTitle">批量删除存档</h2></div><div class="dialog-content"><p id="purgeText"></p><div class="field"><label for="purgeDays">删除范围</label><select id="purgeDays"><option value="180">180 天以前的帖子</option><option value="90">90 天以前的帖子</option><option value="30">30 天以前的帖子</option><option value="0">全部帖子（0 天）</option></select><p class="help">按发帖时间计算；发帖时间未知时按存档时间。</p></div><p id="purgeCount" class="small" aria-live="polite"></p><div class="notice">删除本地 HTML 后不可撤销。抓取历史保留，不会自动重新下载。</div><p class="error" id="purgeError" aria-live="polite"></p><div class="row" style="justify-content:flex-end;margin-top:24px"><button id="cancelPurge">取消</button><button class="danger" id="doPurge" disabled>删除</button></div></div></dialog><dialog id="failuresDialog" aria-labelledby="failuresTitle"><div class="dialog-head row between"><h2 id="failuresTitle">失败帖子</h2><button id="closeFailures" class="quiet" aria-label="关闭失败列表">✕</button></div><div class="dialog-content"><div id="retryAllWrap"></div><div class="table-wrap"><table><thead><tr><th>标题</th><th>原因</th><th>操作</th></tr></thead><tbody id="failureRows"></tbody></table></div><p id="failureError" class="error" role="alert"></p></div></dialog><div id="toast" class="toast" role="status" hidden></div>
+<dialog id="confirm" class="confirm" aria-labelledby="confirmTitle"><div class="dialog-head"><h2 id="confirmTitle">移除网站？</h2></div><div class="dialog-content"><p id="removeText"></p><div class="notice">已存档的帖子和抓取历史会保留。移除后不再自动监控此网站。</div><div class="row" style="justify-content:flex-end;margin-top:24px"><button id="cancelRemove">取消</button><button class="danger" id="doRemove">移除网站</button></div></div></dialog><dialog id="purgeDialog" class="confirm" aria-labelledby="purgeTitle"><div class="dialog-head"><h2 id="purgeTitle">批量删除存档</h2></div><div class="dialog-content"><p id="purgeText"></p><div class="field"><label for="purgeDays">删除范围</label><select id="purgeDays"><option value="180">180 天以前的帖子</option><option value="90">90 天以前的帖子</option><option value="30">30 天以前的帖子</option><option value="0">全部帖子（0 天）</option></select><p class="help">按发帖时间计算；发帖时间未知时按存档时间。</p></div><p id="purgeCount" class="small" aria-live="polite"></p><div class="notice">删除本地 HTML 后不可撤销。抓取历史保留，不会自动重新下载。</div><p class="error" id="purgeError" aria-live="polite"></p><div class="row" style="justify-content:flex-end;margin-top:24px"><button id="cancelPurge">取消</button><button class="danger" id="doPurge" disabled>删除</button></div></div></dialog><dialog id="failuresDialog" aria-labelledby="failuresTitle"><div class="dialog-head row between"><h2 id="failuresTitle">失败帖子</h2><button id="closeFailures" class="quiet" aria-label="关闭失败列表">✕</button></div><div class="dialog-content"><div id="retryAllWrap"></div><div class="table-wrap"><table><thead><tr><th>标题</th><th>原因</th><th>操作</th></tr></thead><tbody id="failureRows"></tbody></table></div><p id="failureError" class="error" role="alert"></p></div></dialog><dialog id="favoritesDialog" class="favorites-dialog" aria-labelledby="favoritesTitle"><div class="dialog-head row between"><div><h2 id="favoritesTitle">收藏的图片</h2><div class="muted small">收藏图片独立保存，免于站点磁盘限额自动清理。</div></div><button id="closeFavorites" class="quiet" aria-label="关闭收藏列表">✕</button></div><div class="dialog-content"><div id="favoritesGrid" class="fav-grid"></div><p id="favoritesError" class="error" role="alert"></p><div class="row between pagination"><span class="muted small" id="favShown"></span><div class="row"><button id="favPrev" disabled>上一页</button><span class="small" id="favPageNum">1 / 1</span><button id="favNext" disabled>下一页</button></div></div></div></dialog><dialog id="favLightbox" class="fav-lightbox" aria-label="图片预览"><div class="dialog-head row between"><a id="favLightboxLink" target="_blank" style="color:#a7dcc6;font-size:13px">查看原帖存档</a><button id="closeLightbox" class="quiet" aria-label="关闭预览">✕</button></div><div class="fav-lightbox-body"><img id="favLightboxImg" alt=""></div></dialog><div id="toast" class="toast" role="status" hidden></div>
 '''
 
 HUB_JS = r''''use strict';
@@ -3393,7 +3848,7 @@ HUB_JS = r''''use strict';
     if(!sites.length)container.append(el('div','尚未添加网站。添加第一个论坛，开始自动存档。','empty'));
   }
   function updateFilter(){const value=$('filter').value;const options=new Map(sites.map(site=>[String(site.id),site.name]));for(const option of $('filter').options){if(option.value&&!options.has(option.value))options.set(option.value,option.textContent);} $('filter').replaceChildren(new Option('全部网站',''));for(const [id,name]of options)$('filter').add(new Option(name,id));$('filter').value=value;}
-  function updateStats(state){$('archiveCount').textContent=state.archives??0;$('diskCount').textContent=bytes(typeof state.disk==='object'?state.disk?.bytes:state.disk);$('diskCount').title=state.disk?.errors?'部分目录无法统计，磁盘占用不完整。':'存档及运行状态的实际磁盘占用';$('siteCount').replaceChildren(document.createTextNode(sites.length+' '),el('span','/ '+sites.filter(site=>site.enabled).length+' 个启用','small muted'));$('failed').replaceChildren(document.createTextNode(String(Array.isArray(state.failures)?state.failures.length:(state.failures??0))+' '),el('span','查看 →','small'));const running=sites.filter(site=>site.running),queued=sites.filter(site=>site.queued&&!site.running);$('runStatus').textContent=[running.length?'正在抓取：'+running.map(site=>site.name).join('、'):'',queued.length?'排队等待：'+queued.map(site=>site.name).join('、'):''].filter(Boolean).join(' · ')||'所有任务空闲';$('crawlAll').disabled=!sites.some(site=>site.enabled&&!site.running&&!site.queued);}
+  function updateStats(state){$('archiveCount').textContent=state.archives??0;$('diskCount').textContent=bytes(typeof state.disk==='object'?state.disk?.bytes:state.disk);$('diskCount').title=state.disk?.errors?'部分目录无法统计，磁盘占用不完整。':'存档及运行状态的实际磁盘占用';$('siteCount').replaceChildren(document.createTextNode(sites.length+' '),el('span','/ '+sites.filter(site=>site.enabled).length+' 个启用','small muted'));$('failed').replaceChildren(document.createTextNode(String(Array.isArray(state.failures)?state.failures.length:(state.failures??0))+' '),el('span','查看 →','small'));if($('favCountBadge'))$('favCountBadge').textContent=String(state.favorites??0);const running=sites.filter(site=>site.running),queued=sites.filter(site=>site.queued&&!site.running);$('runStatus').textContent=[running.length?'正在抓取：'+running.map(site=>site.name).join('、'):'',queued.length?'排队等待：'+queued.map(site=>site.name).join('、'):''].filter(Boolean).join(' · ')||'所有任务空闲';$('crawlAll').disabled=!sites.some(site=>site.enabled&&!site.running&&!site.queued);}
   async function refresh(){if(refreshing)return;refreshing=true;try {const [data,state]=await Promise.all([api('/api/sites'),api('/api/hub/state')]);sites=data.sites||[];username=data.username||'';if(!$('hidePostText').disabled)$('hidePostText').checked=Boolean(data.preferences?.hide_post_text);renderSites();updateFilter();updateStats(state);$('pageError').textContent='';}finally{refreshing=false;}}
   async function loadPosts(){const serial=++listRequest;const size=Number($('pageSize').value);const query=new URLSearchParams({page:String(page),size:String(size),sort:ascending?'oldest':'newest',site:$('filter').value,q:$('search').value.trim()});try {const data=await api('/api/archives?'+query);if(serial!==listRequest)return;count=Number(data.count)||0;const pages=Math.max(1,Math.ceil(count/size));if(page>pages){page=pages;return loadPosts();}$('posts').replaceChildren();for(const row of data.rows||[]){const tr=el('tr'),td=el('td'),a=el('a',row.title,'post-title');a.href=prefix+'/post/'+encodeURIComponent(row.id);td.append(a);tr.append(td,el('td',row.site||'未知网站','muted small'),el('td',row.published_at||'未知','muted small'),el('td',typeof row.size==='string'?row.size:bytes(row.size),'muted small'));$('posts').append(tr);}if(!(data.rows||[]).length){const td=el('td',$('search').value||$('filter').value?'没有匹配的存档。':'还没有存档。添加网站后，按计划自动保存精华帖。','empty');td.colSpan=4;const tr=el('tr');tr.append(td);$('posts').append(tr);}$('shown').textContent=count?'共 '+count+' 条 · 显示 '+((page-1)*size+1)+'–'+Math.min(page*size,count):'共 0 条';$('pageNumber').textContent=page+' / '+pages;$('previousPage').disabled=page<=1;$('nextPage').disabled=page>=pages;$('pageError').textContent='';}catch(error){$('pageError').textContent=message(error);}}
   function tab(name){for(const n of ['sites','reading','account','about'])$(n+'Tab').hidden=n!==name;document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===name));if(name==='sites')backSites();}
@@ -3418,6 +3873,40 @@ HUB_JS = r''''use strict';
   $('filter').addEventListener('change',()=>{page=1;loadPosts();});$('search').addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{page=1;loadPosts();},250);});$('sort').addEventListener('click',()=>{ascending=!ascending;page=1;$('sort').textContent='发帖时间 '+(ascending?'↑':'↓');loadPosts();});$('pageSize').addEventListener('change',()=>{page=1;loadPosts();});$('previousPage').addEventListener('click',()=>{if(page>1){page--;loadPosts();}});$('nextPage').addEventListener('click',()=>{page++;loadPosts();});$('crawlAll').addEventListener('click',()=>run('all',$('crawlAll')));
   function retryForm(path,item){const form=el('form');form.method='post';form.action=path.startsWith(prefix+'/')?path:prefix+path;const hidden=el('input');hidden.type='hidden';hidden.name='csrf';hidden.value=csrf;form.append(hidden);const button=el('button',item?'重试':'重试所有','primary');button.type='submit';form.append(button);if(!item)form.addEventListener('submit',event=>{event.preventDefault();pending(button,async()=>{const result=await api('/api/failures/retry-all',{});$('failuresDialog').close();notify(result.message||'全部重试任务已提交。');await refresh();});});return form;}
   $('closeFailures').addEventListener('click',()=>$('failuresDialog').close());$('failed').addEventListener('click',async()=>{$('failuresDialog').showModal();$('failureError').textContent='';$('failureRows').replaceChildren();$('retryAllWrap').replaceChildren();try {const payload=await api('/api/failures');const items=Array.isArray(payload)?payload:payload.items||[];if(items.length)$('retryAllWrap').append(retryForm('/api/failures/retry-all'));for(const item of items){const tr=el('tr'),td=el('td'),link=el('a',item.title,'failure-link');try {const url=new URL(item.url);if(['http:','https:'].includes(url.protocol)){link.href=url.href;link.target='_blank';link.rel='noreferrer noopener';}}catch {}td.append(link);const action=el('td');action.append(retryForm(item.action||(item.kind==='images'?'/api/post/'+encodeURIComponent(item.id)+'/retry-images':'/api/failures/post/'+encodeURIComponent(item.id)+'/retry'),item));tr.append(td,el('td',item.reason),action);$('failureRows').append(tr);}if(!items.length){const td=el('td','没有待重试的帖子。','empty');td.colSpan=3;const tr=el('tr');tr.append(td);$('failureRows').append(tr);}}catch(error){$('failureError').textContent=message(error);}});
+  let favPage = 1;
+  async function loadFavorites(){
+    $('favoritesError').textContent='';
+    try {
+      const data=await api('/api/favorites?page='+favPage+'&size=60');
+      const total=Number(data.count)||0, pages=Math.max(1,Math.ceil(total/60));
+      if(favPage>pages){favPage=pages;return loadFavorites();}
+      if($('favCountBadge'))$('favCountBadge').textContent=String(total);
+      $('favoritesGrid').replaceChildren();
+      for(const item of data.items||[]){
+        const card=el('div',undefined,'fav-card'), wrap=el('div',undefined,'fav-thumb-wrap');
+        const img=el('img'); img.src=item.image_url; img.loading='lazy'; img.alt=item.post_title||'收藏图片';
+        img.addEventListener('click',()=>{$('favLightboxImg').src=item.image_url;$('favLightboxLink').href=item.post_url||'#';$('favLightboxLink').hidden=!item.post_url;$('favLightboxLink').textContent=item.post_title?('原帖：'+item.post_title):'查看原帖存档';$('favLightbox').showModal();});
+        const rm=el('button','★','fav-card-remove'); rm.type='button'; rm.title='取消收藏'; rm.setAttribute('aria-label','取消收藏');
+        rm.addEventListener('click',e=>{e.stopPropagation();pending(rm,async()=>{await api('/api/favorites/delete',{id:item.id});notify('已取消收藏');await loadFavorites();},'favoritesError');});
+        wrap.append(img,rm);
+        const meta=el('div',undefined,'fav-card-meta');
+        if(item.post_url){const a=el('a',item.post_title||'未命名帖子','fav-card-title');a.href=item.post_url;a.title=item.post_title||'';meta.append(a);}
+        else{meta.append(el('span',item.post_title||'未命名帖子','fav-card-title'));}
+        meta.append(el('span',[item.site_name,bytes(item.size)].filter(Boolean).join(' · '),'muted'));
+        card.append(wrap,meta); $('favoritesGrid').append(card);
+      }
+      if(!(data.items||[]).length){const empty=el('div','还没有收藏的图片。在帖子页面悬浮图片点击 ☆ 或点击「收藏全部」即可收藏。','empty');empty.style.gridColumn='1/-1';$('favoritesGrid').append(empty);}
+      $('favShown').textContent=total?'共 '+total+' 张收藏图片':'共 0 张';
+      $('favPageNum').textContent=favPage+' / '+pages;
+      $('favPrev').disabled=favPage<=1; $('favNext').disabled=favPage>=pages;
+    }catch(error){$('favoritesError').textContent=message(error);}
+  }
+  $('openFavorites').addEventListener('click',()=>{favPage=1;$('favoritesDialog').showModal();loadFavorites();});
+  $('closeFavorites').addEventListener('click',()=>$('favoritesDialog').close());
+  $('favPrev').addEventListener('click',()=>{if(favPage>1){favPage--;loadFavorites();}});
+  $('favNext').addEventListener('click',()=>{favPage++;loadFavorites();});
+  $('closeLightbox').addEventListener('click',()=>$('favLightbox').close());
+  $('favLightbox').addEventListener('click',e=>{if(e.target===$('favLightbox'))$('favLightbox').close();});
   if('serviceWorker' in navigator)navigator.serviceWorker.register(prefix+'/sw.js',{scope:prefix+'/'}).catch(()=>{});
   Promise.all([refresh(),loadPosts()]).catch(error=>$('pageError').textContent=message(error));
   setInterval(async()=>{if(document.hidden)return;try {await refresh();if(!sites.some(site=>site.running))await loadPosts();}catch(error){$('pageError').textContent=message(error);}},5000);
@@ -3510,8 +3999,28 @@ def make_hub_server(config):
                 return self.json(dict(sites=hub.public_sites(),csrf=session['csrf'],username=username,preferences={'hide_post_text':hub.hide_post_text()}))
             if path in {'/api/hub/state','/api/debug/state'}:
                 state=hub.snapshot();state.pop('rows',None);state.pop('failure_items',None)
-                state.update(disk=hub.disks.snapshot())
+                state.update(disk=hub.disks.snapshot(),favorites=hub.favorites.count())
                 return self.json(state)
+            if path=='/api/favorites':
+                q=parse_qs(parts.query)
+                try:
+                    page=int(q.get('page',['1'])[0]);size=int(q.get('size',['60'])[0])
+                    if page<1 or size not in {20,40,60,100}:raise ValueError()
+                except ValueError:return self.json({'error':'无效的分页参数'},400)
+                total,rows=hub.favorites.list_items(page,size)
+                items=[dict(r,image_url=prefix+'/api/favorites/'+str(r['id'])+'/image',
+                            post_url=(prefix+'/post/'+str(r['site_id'])+'-'+str(r['archive_id'])) if r['site_id'] and r['archive_id'] else '') for r in rows]
+                return self.json(dict(count=total,items=items))
+            fav_img=re.fullmatch(r'/api/favorites/(\d+)/image',path)
+            if fav_img:
+                opened=hub.favorites.open_image(int(fav_img[1]))
+                if not opened:return self.send_data(b'Not found','text/plain',404)
+                fav_row,img_src=opened
+                with img_src:
+                    length=os.fstat(img_src.fileno()).st_size
+                    self.send_headers(200,fav_row['mime'],length,{'Cache-Control':'private, max-age=86400'})
+                    if self.command!='HEAD':shutil.copyfileobj(img_src,self.wfile,length=128*1024)
+                return
             if path=='/api/failures':return self.json(hub.snapshot()['failure_items'])
             if path=='/api/disk':return self.json(hub.disks.snapshot())
             if path=='/api/archives':
@@ -3540,7 +4049,7 @@ def make_hub_server(config):
             site=hub.site(int(match[1]));c=hub.site_config(site)
             if match[2]=='/':return self.send_data(b'','text/plain',303,{'Location':prefix+'/?site='+str(site['id'])})
             if not c.db_path.exists():return self.send_data(b'Archive not found','text/plain',404)
-            handler=make_web_server(c,handler_only=True,session_csrf=self.hub_session['csrf'],shared_disks=hub.disks,shared_manual=HubManual(hub,site['id']),hide_text=not post and hub.hide_post_text())
+            handler=make_web_server(c,handler_only=True,session_csrf=self.hub_session['csrf'],shared_disks=hub.disks,shared_manual=HubManual(hub,site['id']),hide_text=not post and hub.hide_post_text(),shared_favorites=hub.favorites,site_id=site['id'],site_name=site['name'])
             self.path=c.web_base_path+match[2]+('?' + query if query else '')
             delegate=object.__new__(handler);delegate.__dict__=self.__dict__
             if not post:return handler.route(delegate)
@@ -3603,6 +4112,12 @@ def make_hub_server(config):
             if path=='/api/preferences':
                 hub.set_hide_post_text(values.get('hide_post_text'))
                 return self.json({'ok':True,'preferences':{'hide_post_text':hub.hide_post_text()}})
+            if path=='/api/favorites/delete':
+                fav_id=values.get('id')
+                if type(fav_id)is not int or fav_id<1:raise ArchiveError('无效的收藏 ID')
+                removed=hub.favorites.remove_by_id(fav_id)
+                if removed:hub.disks.refresh()
+                return self.json({'ok':True,'removed':removed,'count':hub.favorites.count()})
             if path=='/api/sites/save':return self.json({'ok':True,'id':hub.save_site(values)})
             if path=='/api/sites/delete':
                 hub.remove_site(values.get('id'));return self.json({'ok':True})
